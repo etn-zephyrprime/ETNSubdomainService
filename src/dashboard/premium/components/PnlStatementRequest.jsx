@@ -9,7 +9,8 @@ import { useWalletAuthSignature } from "../../../hooks/useWalletAuthSignature.js
 import { useOwnedNames } from "../../../hooks/useOwnedNames.js";
 import { computeNodeForName } from "../../../utils/ens.js";
 import { PERIOD_TYPES, computePeriodBoundaries, isPeriodElapsed } from "../../../utils/periodTypes.js";
-import { PNL_BACKEND_URL } from "../../../config.js";
+import { PNL_BACKEND_URL, ARGUS_V2_CORE_TOKEN } from "../../../config.js";
+import { NATIVE_PAY_TOKEN, formatPayAmount, isNativePayToken, applyCoreDiscount } from "../../../utils/argusV2.js";
 import { green, greenGlow, panel, mutedLight, border, panel2, error as errorColor } from "../../theme.js";
 
 const inputStyle = {
@@ -53,10 +54,13 @@ function parseAddressList(raw) {
 // see backend/services/pnlStatementGenerator.js — so this only kicks it off and links to the
 // viewer, which is where the user watches it move from PENDING_GENERATION to GENERATED.
 export default function PnlStatementRequest({ wallet }) {
-  const { isConfigured, getPnlPricePerPeriod, getDiscountInfo, computePeriodPrices, purchasePnlPeriods, waitForStatementRequests, loading, error } = usePnlPurchase();
+  const { isConfigured, getPayTokenPnlPrice, getCoreDiscountBps, getDiscountInfo, getQuote, computePeriodPrices, purchasePnlPeriods, waitForStatementRequests, loading, error } = usePnlPurchase();
   const { getNamesOwnedBy } = useOwnedNames();
 
   const [pricePerPeriod, setPricePerPeriod] = useState(null);
+  const [payToken, setPayToken] = useState(NATIVE_PAY_TOKEN);
+  const [coreDiscountBps, setCoreDiscountBps] = useState(0n);
+  const [quotedTotal, setQuotedTotal] = useState(null);
   const [discountInfo, setDiscountInfo] = useState({ discounted: false, reason: null });
   const [activatedDomainNode, setActivatedDomainNode] = useState(null);
   const [activatedDomainName, setActivatedDomainName] = useState(null);
@@ -103,8 +107,9 @@ export default function PnlStatementRequest({ wallet }) {
   const refresh = useCallback(async () => {
     if (!isConfigured) return;
     try {
-      const price = await getPnlPricePerPeriod();
+      const { pricePerPeriod: price } = await getPayTokenPnlPrice(payToken);
       setPricePerPeriod(price);
+      setCoreDiscountBps(await getCoreDiscountBps());
       if (wallet?.account) {
         const { node, name } = await findActivatedDomain(wallet.account);
         setActivatedDomainNode(node);
@@ -116,11 +121,31 @@ export default function PnlStatementRequest({ wallet }) {
       console.error("Failed to load PnL pricing:", err);
       setLoadError("Couldn't load pricing");
     }
-  }, [isConfigured, getPnlPricePerPeriod, getDiscountInfo, findActivatedDomain, wallet?.account]);
+  }, [isConfigured, payToken, getPayTokenPnlPrice, getCoreDiscountBps, getDiscountInfo, findActivatedDomain, wallet?.account]);
 
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  // Authoritative total for the current selection: the contract's own quote, including every
+  // discount path and the CORE discount. Refetched whenever the selection or payer changes.
+  useEffect(() => {
+    if (!isConfigured || selectedPeriods.length === 0 || pricePerPeriod == null) {
+      setQuotedTotal(null);
+      return;
+    }
+    let cancelled = false;
+    getQuote(payToken, wallet?.account || ethers.ZeroAddress, selectedPeriods.length, activatedDomainNode)
+      .then((total) => {
+        if (!cancelled) setQuotedTotal(total);
+      })
+      .catch(() => {
+        if (!cancelled) setQuotedTotal(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isConfigured, selectedPeriods.length, payToken, pricePerPeriod, activatedDomainNode, wallet?.account, getQuote]);
 
   if (!isConfigured) {
     return (
@@ -130,8 +155,9 @@ export default function PnlStatementRequest({ wallet }) {
     );
   }
 
-  const periodPrices = pricePerPeriod != null ? computePeriodPrices(pricePerPeriod, selectedPeriods.length, discountInfo.discounted) : [];
-  const totalValueWei = periodPrices.reduce((sum, p) => sum + p, 0n);
+  const periodPrices = pricePerPeriod != null ? computePeriodPrices(pricePerPeriod, selectedPeriods.length, discountInfo.discounted, payToken, coreDiscountBps) : [];
+  const totalValueWei = quotedTotal ?? periodPrices.reduce((sum, p) => sum + p, 0n);
+  const applyCoreDiscountPreview = (amount) => applyCoreDiscount(amount, payToken, coreDiscountBps);
 
   const handleAddPeriod = () => {
     setAddPeriodError(null);
@@ -206,7 +232,7 @@ export default function PnlStatementRequest({ wallet }) {
       }
 
       setStage("purchasing");
-      const { txHash } = await purchasePnlPeriods(trackedWallet, periodsWithEnds, activatedDomainNode, totalValueWei, signer);
+      const { txHash } = await purchasePnlPeriods(payToken, trackedWallet, periodsWithEnds, activatedDomainNode, signer);
 
       setStage("waiting-for-backend");
       const requests = await waitForStatementRequests(txHash, selectedPeriods.length);
@@ -288,11 +314,19 @@ export default function PnlStatementRequest({ wallet }) {
       <div style={{ fontSize: 13, color: mutedLight, marginBottom: 6 }}>
         Price per period: {pricePerPeriod != null ? (
           discountInfo.discounted ? (
-            <><b style={{ color: green }}>{ethers.formatEther(pricePerPeriod / 2n)} ETN</b> <span style={{ color: mutedLight }}>(50% off — {discountInfo.reason})</span></>
+            <><b style={{ color: green }}>{formatPayAmount(applyCoreDiscountPreview(pricePerPeriod / 2n), payToken)}</b> <span style={{ color: mutedLight }}>(50% off — {discountInfo.reason})</span></>
           ) : (
-            <><b style={{ color: "#fff" }}>{ethers.formatEther(pricePerPeriod)} ETN</b> <span style={{ color: mutedLight }}>(first period; each additional period in the same order is {ethers.formatEther((pricePerPeriod * 2n) / 3n)} ETN)</span></>
+            <><b style={{ color: "#fff" }}>{formatPayAmount(applyCoreDiscountPreview(pricePerPeriod), payToken)}</b> <span style={{ color: mutedLight }}>(first period; each additional period in the same order is {formatPayAmount(applyCoreDiscountPreview((pricePerPeriod * 2n) / 3n), payToken)})</span></>
           )
         ) : "Loading…"}
+        {!isNativePayToken(payToken) && coreDiscountBps > 0n && (
+          <span style={{ marginLeft: 8, padding: "2px 8px", borderRadius: 10, border: `1px solid ${green}`, color: green, fontSize: 11, fontWeight: 700 }}>
+            {Number(coreDiscountBps) / 100}% CORE discount
+          </span>
+        )}
+      </div>
+      <div style={{ fontSize: 11, color: mutedLight, marginBottom: 10 }}>
+        Pay in ETN, or in CORE for an extra {Number(coreDiscountBps) / 100}% off. The discount stacks with any other discount you qualify for.
       </div>
       {!discountInfo.discounted && activatedDomainName && (
         <div style={{ fontSize: 11, color: mutedLight, marginBottom: 10 }}>
@@ -300,6 +334,17 @@ export default function PnlStatementRequest({ wallet }) {
         </div>
       )}
       <div style={{ marginBottom: 16 }} />
+
+      <label style={labelStyle}>Pay with</label>
+      <select
+        value={payToken}
+        onChange={(e) => setPayToken(e.target.value)}
+        disabled={busy}
+        style={{ ...inputStyle, marginBottom: 14 }}
+      >
+        <option value={NATIVE_PAY_TOKEN}>ETN</option>
+        {ARGUS_V2_CORE_TOKEN && <option value={ARGUS_V2_CORE_TOKEN}>CORE ({Number(coreDiscountBps) / 100}% off)</option>}
+      </select>
 
       <label style={labelStyle}>Tracked wallet address</label>
       <input style={{ ...inputStyle, marginBottom: 14 }} value={trackedWallet} onChange={(e) => setTrackedWallet(e.target.value.trim())} placeholder="0x..." />
@@ -351,7 +396,7 @@ export default function PnlStatementRequest({ wallet }) {
               <div key={`${p.periodType}-${p.year}`} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 12px", borderRadius: 8, background: panel2, border: `1px solid ${border}`, marginBottom: 6 }}>
                 <div style={{ fontSize: 12, color: "#fff" }}>{type.label} {p.year}</div>
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <div style={{ fontSize: 12, color: mutedLight }}>{periodPrices[i] != null ? `${ethers.formatEther(periodPrices[i])} ETN` : ""}</div>
+                  <div style={{ fontSize: 12, color: mutedLight }}>{periodPrices[i] != null ? formatPayAmount(periodPrices[i], payToken) : ""}</div>
                   <button onClick={() => handleRemovePeriod(i)} style={{ background: "none", border: "none", color: mutedLight, cursor: "pointer", display: "flex" }}>
                     <X size={14} />
                   </button>
@@ -364,7 +409,7 @@ export default function PnlStatementRequest({ wallet }) {
 
       {selectedPeriods.length > 0 && (
         <div style={{ fontSize: 12, color: mutedLight, marginBottom: 16 }}>
-          Total: <b style={{ color: "#fff" }}>{ethers.formatEther(totalValueWei)} ETN</b>
+          Total: <b style={{ color: "#fff" }}>{formatPayAmount(totalValueWei, payToken)}</b>
         </div>
       )}
 

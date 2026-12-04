@@ -1,22 +1,30 @@
 import { useState, useCallback } from "react";
 import { ethers } from "ethers";
-import { PREMIUM_SUBSCRIPTION_ADDRESS, RPC_URL, PNL_BACKEND_URL } from "../config.js";
-import PremiumSubscriptionABI from "../abis/PremiumSubscriptionABI.json";
+import { ARGUS_V2_ADDRESS, RPC_URL, PNL_BACKEND_URL } from "../config.js";
+import { ARGUS_V2_ABI } from "../abis/argusV2Abi.js";
+import { applyCoreDiscount, ensureErc20Allowance, isNativePayToken } from "../utils/argusV2.js";
 
 export function usePnlPurchase() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  const isConfigured = !!PREMIUM_SUBSCRIPTION_ADDRESS;
+  const isConfigured = !!ARGUS_V2_ADDRESS;
 
   const getReadContract = useCallback(() => {
     const provider = new ethers.JsonRpcProvider(RPC_URL);
-    return new ethers.Contract(PREMIUM_SUBSCRIPTION_ADDRESS, PremiumSubscriptionABI, provider);
+    return new ethers.Contract(ARGUS_V2_ADDRESS, ARGUS_V2_ABI, provider);
   }, []);
 
-  const getPnlPricePerPeriod = useCallback(async () => {
+  /** Per-period base price for `payToken`, and whether that token is enabled for purchases. */
+  const getPayTokenPnlPrice = useCallback(async (payToken) => {
     const contract = getReadContract();
-    return await contract.pnlPricePerPeriod();
+    const pt = await contract.payTokens(payToken);
+    return { enabled: pt.enabled, pricePerPeriod: pt.pnlPricePerPeriod };
+  }, [getReadContract]);
+
+  const getCoreDiscountBps = useCallback(async () => {
+    const contract = getReadContract();
+    return BigInt(await contract.coreDiscountBps());
   }, [getReadContract]);
 
   // purchasePnlPeriods() itself computes discount eligibility on-chain — this mirrors that same
@@ -51,30 +59,46 @@ export function usePnlPurchase() {
     return { discounted: false, reason: null };
   }, [getReadContract]);
 
-  /** Pure client-side mirror of the contract's pricing (see PremiumSubscription.sol's
-   * purchasePnlPeriods): if discounted, every period costs basePrice/2; otherwise the first
-   * period costs basePrice and every subsequent period costs basePrice*2/3 (33% off, multi-buy).
-   * Never authoritative — the contract always re-derives and enforces this itself — used only to
-   * show a price preview and compute msg.value before submitting. */
-  const computePeriodPrices = useCallback((basePriceWei, numPeriods, discounted) => {
+  /** The total the contract will charge for `numPeriods` periods, paid in `payToken`. Authoritative:
+   * this is the contract's own quotePnlPeriods, so it already includes every discount path and the
+   * CORE discount. */
+  const getQuote = useCallback(async (payToken, buyer, numPeriods, activatedDomainNode) => {
+    const contract = getReadContract();
+    return await contract.quotePnlPeriods(payToken, buyer, numPeriods, activatedDomainNode || ethers.ZeroHash);
+  }, [getReadContract]);
+
+  /** Client-side preview of each period's price, mirroring ArgusV2's pricing: if discounted, every
+   * period costs basePrice/2; otherwise the first costs basePrice and every later one costs
+   * basePrice*2/3. The CORE discount is applied to each period the same way the contract does.
+   * Preview only: the total sent with a purchase comes from getQuote. */
+  const computePeriodPrices = useCallback((basePriceWei, numPeriods, discounted, payToken, coreDiscountBps = 0n) => {
     const discountedPrice = basePriceWei / 2n;
     const multiBuyPrice = (basePriceWei * 2n) / 3n;
     const prices = [];
     for (let i = 0; i < numPeriods; i++) {
-      prices.push(discounted ? discountedPrice : i === 0 ? basePriceWei : multiBuyPrice);
+      const base = discounted ? discountedPrice : i === 0 ? basePriceWei : multiBuyPrice;
+      prices.push(applyCoreDiscount(base, payToken, coreDiscountBps));
     }
     return prices;
   }, []);
 
   /** `periods`: [{ periodType, year, periodEnd }] — periodEnd is a JS Date or unix-seconds bigint/
    * number for that period's exact end (see src/utils/periodTypes.js's computePeriodBoundaries).
-   * `totalValueWei` must equal the sum computePeriodPrices() gives for these periods. */
-  const purchasePnlPeriods = useCallback(async (trackedWallet, periods, activatedDomainNode, totalValueWei, signer) => {
+   * The total is read from the contract's own quote right before sending, so the value always
+   * matches what the contract will charge. ERC20 pay tokens are approved first if needed. */
+  const purchasePnlPeriods = useCallback(async (payToken, trackedWallet, periods, activatedDomainNode, signer) => {
     setLoading(true);
     setError(null);
     try {
-      const contract = new ethers.Contract(PREMIUM_SUBSCRIPTION_ADDRESS, PremiumSubscriptionABI, signer);
+      const payer = await signer.getAddress();
       const node = activatedDomainNode || ethers.ZeroHash;
+      const totalWei = await getQuote(payToken, payer, periods.length, node);
+      const contract = new ethers.Contract(ARGUS_V2_ADDRESS, ARGUS_V2_ABI, signer);
+
+      if (!isNativePayToken(payToken)) {
+        await ensureErc20Allowance(payToken, payer, ARGUS_V2_ADDRESS, totalWei, signer);
+      }
+
       const periodClaims = periods.map((p) => ({
         periodType: p.periodType,
         year: p.year,
@@ -83,8 +107,9 @@ export function usePnlPurchase() {
       // Fixed gas limit — same reasoning as usePremiumSubscription.js's subscribe(). Padded per
       // period since each one does its own event emission and validation; comfortable for the
       // MAX_PERIODS_PER_PURCHASE (12) ceiling.
-      const gasLimit = 180000 + periods.length * 60000;
-      const tx = await contract.purchasePnlPeriods(trackedWallet, periodClaims, node, { value: totalValueWei, gasLimit });
+      const gasLimit = 220000 + periods.length * 60000;
+      const value = isNativePayToken(payToken) ? totalWei : 0n;
+      const tx = await contract.purchasePnlPeriods(payToken, trackedWallet, periodClaims, node, { value, gasLimit });
       const receipt = await tx.wait();
       if (!receipt) throw new Error("Purchase failed");
       return { success: true, txHash: tx.hash };
@@ -95,7 +120,7 @@ export function usePnlPurchase() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [getQuote]);
 
   // The backend's watcher (premiumSubscriptionWatcher.js) creates statement_requests rows only
   // after it independently confirms the PnlPeriodPurchased events on-chain — never instantly, and
@@ -119,8 +144,10 @@ export function usePnlPurchase() {
 
   return {
     isConfigured,
-    getPnlPricePerPeriod,
+    getPayTokenPnlPrice,
+    getCoreDiscountBps,
     getDiscountInfo,
+    getQuote,
     computePeriodPrices,
     purchasePnlPeriods,
     waitForStatementRequests,

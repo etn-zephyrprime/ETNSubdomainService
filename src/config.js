@@ -146,6 +146,13 @@ export const BACKEND_IMAGE_URL = import.meta.env.VITE_BACKEND_IMAGE_URL || "http
 // PlanetZephyros's deployPremiumSubscription_mainnet_remix.ts for the deploy script itself. Full
 // dry run (100 ETN purchase -> split -> real ETN->CORE swap -> burn) verified working end-to-end
 // on mainnet before pnlPricePerPeriod was reset from its 100 ETN test value to its real price.
+export const ARGUS_V2_ADDRESS =
+  import.meta.env.VITE_ARGUS_V2_ADDRESS || "0x2aBF7AB10c83b8fB77Ce0c69bf56a6C2e6ef7781";
+
+// CORE token on mainnet. Pay-in-CORE is only offered when this is set.
+export const ARGUS_V2_CORE_TOKEN =
+  import.meta.env.VITE_ARGUS_V2_CORE_TOKEN || "0x309B916b3A90cb3E071697Ea9680e9217A30066f";
+
 export const PREMIUM_SUBSCRIPTION_ADDRESS =
   import.meta.env.VITE_PREMIUM_SUBSCRIPTION_ADDRESS || "0x05Cc5a4Cbf18113f7e9c1675a0Ffc702BA7876E1";
 

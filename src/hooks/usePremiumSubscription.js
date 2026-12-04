@@ -1,7 +1,8 @@
 import { useState, useCallback } from "react";
 import { ethers } from "ethers";
-import { PREMIUM_SUBSCRIPTION_ADDRESS, RPC_URL } from "../config.js";
-import PremiumSubscriptionABI from "../abis/PremiumSubscriptionABI.json";
+import { ARGUS_V2_ADDRESS, ARGUS_V2_CORE_TOKEN, PREMIUM_SUBSCRIPTION_ADDRESS, RPC_URL } from "../config.js";
+import { ARGUS_V2_ABI, PREMIUM_V1_ABI } from "../abis/argusV2Abi.js";
+import { applyCoreDiscount, ensureErc20Allowance, isNativePayToken } from "../utils/argusV2.js";
 
 // Fixed 30-day month / 365-day year, matching PremiumSubscription.sol's own SECONDS_PER_MONTH/
 // SECONDS_PER_YEAR constants exactly (used here only for display estimates, never to compute what
@@ -15,34 +16,58 @@ export function usePremiumSubscription() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  const isConfigured = !!PREMIUM_SUBSCRIPTION_ADDRESS;
+  const isConfigured = !!ARGUS_V2_ADDRESS;
 
+  // V2 is the contract new purchases go to. V1 is still read for its own expiries and burn total,
+  // so members who bought on V1 keep showing as active.
   const getReadContract = useCallback(() => {
     const provider = new ethers.JsonRpcProvider(RPC_URL);
-    return new ethers.Contract(PREMIUM_SUBSCRIPTION_ADDRESS, PremiumSubscriptionABI, provider);
+    return new ethers.Contract(ARGUS_V2_ADDRESS, ARGUS_V2_ABI, provider);
+  }, []);
+
+  const getV1ReadContract = useCallback(() => {
+    const provider = new ethers.JsonRpcProvider(RPC_URL);
+    return new ethers.Contract(PREMIUM_SUBSCRIPTION_ADDRESS, PREMIUM_V1_ABI, provider);
   }, []);
 
   // Never hardcode a price — always read the contract's own live, owner-adjustable value, same
   // convention as useSubnamePricing.js's getSubnamePricePerYear.
-  const getMembershipPricePerMonth = useCallback(async () => {
+  const getMembershipPricePerMonth = useCallback(async (payToken) => {
     const contract = getReadContract();
-    return await contract.membershipPricePerMonth();
+    const pt = await contract.payTokens(payToken);
+    return pt.membershipPricePerMonth;
   }, [getReadContract]);
 
-  const getAnnualMembershipPricePerYear = useCallback(async () => {
+  const getAnnualMembershipPricePerYear = useCallback(async (payToken) => {
     const contract = getReadContract();
-    return await contract.annualMembershipPricePerYear();
+    const pt = await contract.payTokens(payToken);
+    return pt.annualMembershipPricePerYear;
+  }, [getReadContract]);
+
+  /** Amount the contract will charge for `numUnits` months (or years, when annual), paid in `payToken`,
+   * including the CORE discount. Same arithmetic as ArgusV2.subscribe/subscribeAnnual. */
+  const getMembershipCharge = useCallback(async (payToken, numUnits, annual) => {
+    const contract = getReadContract();
+    const [pt, coreDiscountBps] = await Promise.all([contract.payTokens(payToken), contract.coreDiscountBps()]);
+    const unitPrice = annual ? pt.annualMembershipPricePerYear : pt.membershipPricePerMonth;
+    return applyCoreDiscount(unitPrice * BigInt(numUnits), payToken, coreDiscountBps);
   }, [getReadContract]);
 
   const getMembershipExpiry = useCallback(async (address) => {
-    const contract = getReadContract();
-    return await contract.membershipExpiry(address);
-  }, [getReadContract]);
+    const [v1, v2] = await Promise.all([
+      getV1ReadContract().membershipExpiry(address),
+      getReadContract().membershipExpiry(address),
+    ]);
+    return v1 > v2 ? v1 : v2;
+  }, [getReadContract, getV1ReadContract]);
 
   const getAnnualMembershipExpiry = useCallback(async (address) => {
-    const contract = getReadContract();
-    return await contract.annualMembershipExpiry(address);
-  }, [getReadContract]);
+    const [v1, v2] = await Promise.all([
+      getV1ReadContract().annualMembershipExpiry(address),
+      getReadContract().annualMembershipExpiry(address),
+    ]);
+    return v1 > v2 ? v1 : v2;
+  }, [getReadContract, getV1ReadContract]);
 
   const getIsMembershipActive = useCallback(async (address) => {
     const contract = getReadContract();
@@ -61,21 +86,27 @@ export function usePremiumSubscription() {
   // contracts with two independent counters, not one shared total. Dashboard/CoreTierBurnedCard.jsx
   // is the only consumer; CoreBurnedCard.jsx (the ENS site's own card) stays on the marketplace one.
   const getTotalCoreBurned = useCallback(async () => {
-    const contract = getReadContract();
-    return await contract.totalCoreBurned();
-  }, [getReadContract]);
+    const [v1, v2] = await Promise.all([
+      getV1ReadContract().totalCoreBurned(),
+      getReadContract().totalBurned(ARGUS_V2_CORE_TOKEN),
+    ]);
+    return v1 + v2;
+  }, [getReadContract, getV1ReadContract]);
 
-  const subscribe = useCallback(async (numMonths, priceWeiPerMonth, signer) => {
+  const subscribe = useCallback(async (payToken, numMonths, signer) => {
     setLoading(true);
     setError(null);
     try {
-      const contract = new ethers.Contract(PREMIUM_SUBSCRIPTION_ADDRESS, PremiumSubscriptionABI, signer);
-      const value = priceWeiPerMonth * BigInt(numMonths);
+      const contract = new ethers.Contract(ARGUS_V2_ADDRESS, ARGUS_V2_ABI, signer);
+      const payer = await signer.getAddress();
+      const required = await getMembershipCharge(payToken, numMonths, false);
+      const value = isNativePayToken(payToken) ? required : 0n;
+      if (!isNativePayToken(payToken)) await ensureErc20Allowance(payToken, payer, ARGUS_V2_ADDRESS, required, signer);
       // Fixed gas limit — this chain's eth_estimateGas has proven unreliable elsewhere in this
       // app (see usePayment.js/useSubnamePricing.js), so writes use a generous fixed limit
       // instead of trusting the wallet's estimate. subscribe() only ever writes one mapping slot
       // and does at most one refund transfer, so this is comfortably padded, not tuned tight.
-      const tx = await contract.subscribe(numMonths, { value, gasLimit: 150000 });
+      const tx = await contract.subscribe(payToken, numMonths, { value, gasLimit: 200000 });
       const receipt = await tx.wait();
       if (!receipt) throw new Error("Subscription failed");
       return { success: true, txHash: tx.hash };
@@ -88,13 +119,16 @@ export function usePremiumSubscription() {
     }
   }, []);
 
-  const subscribeAnnual = useCallback(async (numYears, priceWeiPerYear, signer) => {
+  const subscribeAnnual = useCallback(async (payToken, numYears, signer) => {
     setLoading(true);
     setError(null);
     try {
-      const contract = new ethers.Contract(PREMIUM_SUBSCRIPTION_ADDRESS, PremiumSubscriptionABI, signer);
-      const value = priceWeiPerYear * BigInt(numYears);
-      const tx = await contract.subscribeAnnual(numYears, { value, gasLimit: 150000 });
+      const contract = new ethers.Contract(ARGUS_V2_ADDRESS, ARGUS_V2_ABI, signer);
+      const payer = await signer.getAddress();
+      const required = await getMembershipCharge(payToken, numYears, true);
+      const value = isNativePayToken(payToken) ? required : 0n;
+      if (!isNativePayToken(payToken)) await ensureErc20Allowance(payToken, payer, ARGUS_V2_ADDRESS, required, signer);
+      const tx = await contract.subscribeAnnual(payToken, numYears, { value, gasLimit: 200000 });
       const receipt = await tx.wait();
       if (!receipt) throw new Error("Annual subscription failed");
       return { success: true, txHash: tx.hash };
@@ -116,6 +150,7 @@ export function usePremiumSubscription() {
     getIsMembershipActive,
     getIsAnnualMember,
     getTotalCoreBurned,
+    getMembershipCharge,
     subscribe,
     subscribeAnnual,
     loading,
