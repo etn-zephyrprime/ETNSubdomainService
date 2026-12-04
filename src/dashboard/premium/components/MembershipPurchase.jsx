@@ -70,6 +70,33 @@ function computeExpiryStatus(monthlyExpiry, annualExpiry) {
 // to the top of the page (same spot a non-member sees it) once access is genuinely at risk of
 // lapsing soon, not just to decide whether to show the alert below (which this component always
 // renders itself, regardless of where its caller places it).
+// Plain-language summary of which discounts apply to membership and PnL statements. The CORE
+// percentage is read from the contract, so it stays correct if the owner changes it.
+function DiscountExplainer({ coreDiscountBps }) {
+  const corePct = coreDiscountBps != null ? coreDiscountBps / 100 : null;
+  const itemStyle = { marginBottom: 6 };
+  return (
+    <div style={{ fontSize: 12, color: mutedLight, lineHeight: 1.6, marginBottom: 16, padding: "10px 12px", borderRadius: 6, border: `1px solid ${border}`, background: panel2 }}>
+      <div style={{ fontWeight: 800, color: "#fff", marginBottom: 8 }}>How discounts work</div>
+      <div style={itemStyle}>
+        <b style={{ color: "#fff" }}>Pay in CORE:</b> {corePct != null ? `${corePct}% off` : "a discount"} the membership price. It stacks with the other discounts below.
+      </div>
+      <div style={itemStyle}>
+        <b style={{ color: "#fff" }}>Annual membership:</b> gives 50% off PnL statements. Monthly membership gives no PnL discount.
+      </div>
+      <div style={itemStyle}>
+        <b style={{ color: "#fff" }}>Other PnL discounts:</b> whitelisted wallets, ErevosShares holders and owners of an activated domain get 50% off PnL statements. These don't apply to membership.
+      </div>
+      <div style={itemStyle}>
+        <b style={{ color: "#fff" }}>Multi-buy (PnL only):</b> when buying several statement periods at once, the first is full price and each extra period is 33% off. The 50% discounts above replace this rather than adding to it.
+      </div>
+      <div style={{ marginBottom: 0 }}>
+        <b style={{ color: "#fff" }}>Membership:</b> there's no multi-buy discount. You pay the unit price times the number of months or years.
+      </div>
+    </div>
+  );
+}
+
 export default function MembershipPurchase({ wallet, onMembershipChange, onExpiryStatusChange }) {
   const {
     isConfigured,
@@ -78,6 +105,7 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
     getMembershipCharge,
     getBurnEstimate,
     getBurnShares,
+    getCoreDiscountBps,
     getMembershipExpiry,
     getAnnualMembershipExpiry,
     subscribe,
@@ -102,6 +130,7 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
   const [unitWei, setUnitWei] = useState(null);
   const [burnEst, setBurnEst] = useState(undefined); // undefined = loading, null = unavailable
   const [burnShares, setBurnShares] = useState(null);
+  const [coreDiscountBps, setCoreDiscountBps] = useState(null);
 
   const refresh = useCallback(async () => {
     if (!isConfigured) return;
@@ -186,6 +215,21 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
       cancelled = true;
     };
   }, [isConfigured, getBurnShares]);
+
+  useEffect(() => {
+    if (!isConfigured) return;
+    let cancelled = false;
+    getCoreDiscountBps()
+      .then((bps) => {
+        if (!cancelled) setCoreDiscountBps(bps);
+      })
+      .catch(() => {
+        if (!cancelled) setCoreDiscountBps(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isConfigured, getCoreDiscountBps]);
 
   // Recomputed from scratch on every monthlyExpiry/annualExpiry change rather than stored in its
   // own state — it's a pure derivation of the two expiries already held above, nothing about it
@@ -311,6 +355,8 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
           discount, no matter how many months you hold.
         </div>
       )}
+
+      <DiscountExplainer coreDiscountBps={coreDiscountBps} />
 
       {loadError && <div style={{ fontSize: 12, color: errorColor, marginBottom: 12 }}>{loadError}</div>}
 

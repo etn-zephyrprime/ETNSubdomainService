@@ -122,6 +122,11 @@ export function usePremiumSubscription() {
     return { coreBurn, clubBurn };
   }, [getReadContract]);
 
+  const getCoreDiscountBps = useCallback(async () => {
+    const contract = getReadContract();
+    return Number(await contract.coreDiscountBps());
+  }, [getReadContract]);
+
   // Share of each payment that burns CORE and CLUB, read from the contract's own split config.
   // Dev share is taken first, then the burn registry splits the rest by bps.
   const getBurnShares = useCallback(async () => {
@@ -199,6 +204,7 @@ export function usePremiumSubscription() {
     getMembershipCharge,
     getBurnEstimate,
     getBurnShares,
+    getCoreDiscountBps,
     subscribe,
     subscribeAnnual,
     loading,
