@@ -68,7 +68,7 @@ export async function computeSafeSplitAmount(provider, contractAddress, { safety
   if (!Number.isFinite(cursor)) {
     throw new Error("Purchase-event watcher has no recorded position yet — can't tell which PnL purchases are still unrecorded, so no safe amount can be computed.");
   }
-  const owedDb = BigInt(await getTotalPnlEscrowOwed());
+  const owedDb = BigInt(await getTotalPnlEscrowOwed(contractAddress));
 
   const latestBlock = await provider.getBlockNumber();
   if (latestBlock - cursor > MAX_UNRECORDED_SCAN_BLOCKS) {

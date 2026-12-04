@@ -47,7 +47,7 @@ async function checkAndExecute(ctx) {
   isRunning = true;
   try {
     const { contract, contractWithSigner, provider, wallet } = ctx;
-    const pending = await findFinalizedNeedingSplit();
+    const pending = await findFinalizedNeedingSplit(PREMIUM_SUBSCRIPTION_ADDRESS);
 
     for (const request of pending) {
       try {

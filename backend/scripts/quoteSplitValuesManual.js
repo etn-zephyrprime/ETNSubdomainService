@@ -48,7 +48,7 @@ async function main() {
 
   const [balance, owedRaw] = await Promise.all([
     provider.getBalance(PREMIUM_SUBSCRIPTION_ADDRESS),
-    getTotalPnlEscrowOwed(),
+    getTotalPnlEscrowOwed(PREMIUM_SUBSCRIPTION_ADDRESS),
   ]);
   const owed = BigInt(owedRaw);
   const maxSafe = balance - owed; // the one hard, non-negotiable floor — see this file's own header comment

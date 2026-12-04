@@ -22,12 +22,13 @@ export async function insertBuyAndBurnLog({
   coreReceived,
   coreBurned,
   operatorAddress,
+  payToken = null,
 }) {
   await query(
     `INSERT INTO buy_and_burn_log
        (statement_request_id, split_wallet_amount_wei, swap_and_burn_tx_hash, eth_swapped_wei,
-        core_received, core_burned, operator_address)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
+        core_received, core_burned, operator_address, pay_token)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
      ON CONFLICT (statement_request_id) DO NOTHING`,
     [
       statementRequestId,
@@ -37,6 +38,7 @@ export async function insertBuyAndBurnLog({
       coreReceived,
       coreBurned,
       operatorAddress.toLowerCase(),
+      payToken ? payToken.toLowerCase() : null,
     ]
   );
 }
