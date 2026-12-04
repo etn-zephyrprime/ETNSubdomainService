@@ -122,6 +122,23 @@ export function usePremiumSubscription() {
     return { coreBurn, clubBurn };
   }, [getReadContract]);
 
+  // Share of each payment that burns CORE and CLUB, read from the contract's own split config.
+  // Dev share is taken first, then the burn registry splits the rest by bps.
+  const getBurnShares = useCallback(async () => {
+    const contract = getReadContract();
+    const [devBps, coreCfg, clubCfg] = await Promise.all([
+      contract.devShareBps(),
+      contract.burnTokens(ARGUS_V2_CORE_TOKEN),
+      contract.burnTokens(ARGUS_V2_CLUB_TOKEN),
+    ]);
+    const poolFraction = (10000 - Number(devBps)) / 10000;
+    return {
+      devPct: Number(devBps) / 100,
+      corePct: (poolFraction * Number(coreCfg.bps)) / 100,
+      clubPct: (poolFraction * Number(clubCfg.bps)) / 100,
+    };
+  }, [getReadContract]);
+
   const subscribe = useCallback(async (payToken, numMonths, signer) => {
     setLoading(true);
     setError(null);
@@ -181,6 +198,7 @@ export function usePremiumSubscription() {
     getTotalCoreBurned,
     getMembershipCharge,
     getBurnEstimate,
+    getBurnShares,
     subscribe,
     subscribeAnnual,
     loading,

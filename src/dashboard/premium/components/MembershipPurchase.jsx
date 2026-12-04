@@ -77,6 +77,7 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
     getAnnualMembershipPricePerYear,
     getMembershipCharge,
     getBurnEstimate,
+    getBurnShares,
     getMembershipExpiry,
     getAnnualMembershipExpiry,
     subscribe,
@@ -99,7 +100,8 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
   const [payToken, setPayToken] = useState(NATIVE_PAY_TOKEN);
   const [totalWei, setTotalWei] = useState(null);
   const [unitWei, setUnitWei] = useState(null);
-  const [burnEst, setBurnEst] = useState(null);
+  const [burnEst, setBurnEst] = useState(undefined); // undefined = loading, null = unavailable
+  const [burnShares, setBurnShares] = useState(null);
 
   const refresh = useCallback(async () => {
     if (!isConfigured) return;
@@ -168,6 +170,22 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
       cancelled = true;
     };
   }, [isConfigured, payToken, totalWei, getBurnEstimate]);
+
+  // Where each payment goes, read from the contract so it stays right if the split is changed.
+  useEffect(() => {
+    if (!isConfigured) return;
+    let cancelled = false;
+    getBurnShares()
+      .then((shares) => {
+        if (!cancelled) setBurnShares(shares);
+      })
+      .catch(() => {
+        if (!cancelled) setBurnShares(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isConfigured, getBurnShares]);
 
   // Recomputed from scratch on every monthlyExpiry/annualExpiry change rather than stored in its
   // own state — it's a pure derivation of the two expiries already held above, nothing about it
@@ -309,6 +327,16 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
       <div style={{ fontSize: 13, color: mutedLight, marginBottom: 16 }}>
         Price: {pricePerUnit != null ? <b style={{ color: "#fff" }}>{formatPayAmount(unitWei ?? pricePerUnit, payToken)} / {isAnnual ? "year" : "month"}</b> : "Loading…"}
       </div>
+      <div style={{ fontSize: 12, color: mutedLight, marginBottom: 16, lineHeight: 1.6 }}>
+        Where each payment goes:{" "}
+        {burnShares ? (
+          <b style={{ color: "#fff" }}>
+            {burnShares.devPct}% to the dev wallet · {burnShares.corePct}% burns CORE · {burnShares.clubPct}% burns CLUB
+          </b>
+        ) : (
+          "loading…"
+        )}
+      </div>
 
       <label style={{ fontSize: 11, color: mutedLight, display: "block", marginBottom: 6 }}>Pay with</label>
       <select
@@ -350,11 +378,17 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
       {totalWei != null && (
         <div style={{ fontSize: 12, color: mutedLight, marginBottom: 16 }}>
           Total: <b style={{ color: "#fff" }}>{formatPayAmount(totalWei, payToken)}</b>
-          {burnEst && (
+          {burnEst !== undefined && (
             <div style={{ marginTop: 4, fontSize: 11 }}>
-              Estimated burn: <b style={{ color: "#fff" }}>~{burnEst.coreBurn != null ? formatBurnAmount(burnEst.coreBurn) : "—"} CORE</b>
-              {" and "}
-              <b style={{ color: "#fff" }}>~{burnEst.clubBurn != null ? formatBurnAmount(burnEst.clubBurn) : "—"} CLUB</b>
+              {burnEst === null ? (
+                "Burn estimate unavailable right now"
+              ) : (
+                <>
+                  Estimated burn: <b style={{ color: "#fff" }}>~{burnEst.coreBurn != null ? formatBurnAmount(burnEst.coreBurn) : "—"} CORE</b>
+                  {" and "}
+                  <b style={{ color: "#fff" }}>~{burnEst.clubBurn != null ? formatBurnAmount(burnEst.clubBurn) : "—"} CLUB</b>
+                </>
+              )}
             </div>
           )}
         </div>
