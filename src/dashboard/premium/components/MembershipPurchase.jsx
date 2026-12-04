@@ -4,7 +4,7 @@ import DashboardPanel from "./DashboardPanel.jsx";
 import DashboardButton from "./DashboardButton.jsx";
 import { usePremiumSubscription } from "../../../hooks/usePremiumSubscription.js";
 import { ARGUS_V2_CORE_TOKEN } from "../../../config.js";
-import { NATIVE_PAY_TOKEN, formatPayAmount } from "../../../utils/argusV2.js";
+import { NATIVE_PAY_TOKEN, formatPayAmount, formatBurnAmount } from "../../../utils/argusV2.js";
 import { green, mutedLight, border, panel2, error as errorColor, orange, orangeGlow, monoFont } from "../../theme.js";
 
 const MONTH_OPTIONS = [1, 3, 6, 12];
@@ -76,6 +76,7 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
     getMembershipPricePerMonth,
     getAnnualMembershipPricePerYear,
     getMembershipCharge,
+    getBurnEstimate,
     getMembershipExpiry,
     getAnnualMembershipExpiry,
     subscribe,
@@ -97,6 +98,8 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
   const [txSuccess, setTxSuccess] = useState(false);
   const [payToken, setPayToken] = useState(NATIVE_PAY_TOKEN);
   const [totalWei, setTotalWei] = useState(null);
+  const [unitWei, setUnitWei] = useState(null);
+  const [burnEst, setBurnEst] = useState(null);
 
   const refresh = useCallback(async () => {
     if (!isConfigured) return;
@@ -133,10 +136,38 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
       .catch(() => {
         if (!cancelled) setTotalWei(null);
       });
+    // Per-unit amount actually payable in the selected token (CORE discount included), so the
+    // Price line never shows a list price the contract won't charge.
+    getMembershipCharge(payToken, 1, tier === "annual")
+      .then((unit) => {
+        if (!cancelled) setUnitWei(unit);
+      })
+      .catch(() => {
+        if (!cancelled) setUnitWei(null);
+      });
     return () => {
       cancelled = true;
     };
   }, [isConfigured, payToken, tier, numMonths, numYears, getMembershipCharge]);
+
+  // Estimated CORE and CLUB burned by this purchase, following the current total.
+  useEffect(() => {
+    if (!isConfigured || totalWei == null) {
+      setBurnEst(null);
+      return;
+    }
+    let cancelled = false;
+    getBurnEstimate(payToken, totalWei)
+      .then((est) => {
+        if (!cancelled) setBurnEst(est);
+      })
+      .catch(() => {
+        if (!cancelled) setBurnEst(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isConfigured, payToken, totalWei, getBurnEstimate]);
 
   // Recomputed from scratch on every monthlyExpiry/annualExpiry change rather than stored in its
   // own state — it's a pure derivation of the two expiries already held above, nothing about it
@@ -276,7 +307,7 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
       </div>
 
       <div style={{ fontSize: 13, color: mutedLight, marginBottom: 16 }}>
-        Price: {pricePerUnit != null ? <b style={{ color: "#fff" }}>{formatPayAmount(pricePerUnit, payToken)} / {isAnnual ? "year" : "month"}</b> : "Loading…"}
+        Price: {pricePerUnit != null ? <b style={{ color: "#fff" }}>{formatPayAmount(unitWei ?? pricePerUnit, payToken)} / {isAnnual ? "year" : "month"}</b> : "Loading…"}
       </div>
 
       <label style={{ fontSize: 11, color: mutedLight, display: "block", marginBottom: 6 }}>Pay with</label>
@@ -319,6 +350,13 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
       {totalWei != null && (
         <div style={{ fontSize: 12, color: mutedLight, marginBottom: 16 }}>
           Total: <b style={{ color: "#fff" }}>{formatPayAmount(totalWei, payToken)}</b>
+          {burnEst && (
+            <div style={{ marginTop: 4, fontSize: 11 }}>
+              Estimated burn: <b style={{ color: "#fff" }}>~{burnEst.coreBurn != null ? formatBurnAmount(burnEst.coreBurn) : "—"} CORE</b>
+              {" and "}
+              <b style={{ color: "#fff" }}>~{burnEst.clubBurn != null ? formatBurnAmount(burnEst.clubBurn) : "—"} CLUB</b>
+            </div>
+          )}
         </div>
       )}
 

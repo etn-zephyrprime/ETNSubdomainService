@@ -26,6 +26,10 @@ export function applyCoreDiscount(amount, token, coreDiscountBps) {
   return (amount * (10000n - BigInt(coreDiscountBps))) / 10000n;
 }
 
+export function formatBurnAmount(wei) {
+  return parseFloat(ethers.formatEther(wei)).toLocaleString("en-US", { maximumFractionDigits: 2 });
+}
+
 const ERC20_ALLOWANCE_ABI = [
   "function allowance(address owner, address spender) view returns (uint256)",
   "function approve(address spender, uint256 amount) returns (bool)",
