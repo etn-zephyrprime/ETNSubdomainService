@@ -25,12 +25,12 @@ function getR2Client() {
 }
 
 /** Reads { lastProcessedBlock }, or null if never written yet / R2 isn't configured. */
-export async function getPremiumSubscriptionWatcherState() {
+export async function getPremiumSubscriptionWatcherState(key = CACHE_KEY) {
   const r2 = getR2Client();
   if (!r2) return null;
 
   try {
-    const res = await r2.send(new GetObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: CACHE_KEY }));
+    const res = await r2.send(new GetObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: key }));
     return JSON.parse(await res.Body.transformToString());
   } catch (err) {
     if (err?.$metadata?.httpStatusCode === 404 || err?.name === "NoSuchKey") return null;
@@ -39,14 +39,14 @@ export async function getPremiumSubscriptionWatcherState() {
   }
 }
 
-export async function setPremiumSubscriptionWatcherState(data) {
+export async function setPremiumSubscriptionWatcherState(data, key = CACHE_KEY) {
   const r2 = getR2Client();
   if (!r2) return;
 
   await r2.send(
     new PutObjectCommand({
       Bucket: process.env.R2_BUCKET_NAME,
-      Key: CACHE_KEY,
+      Key: key,
       Body: JSON.stringify({ ...data, updatedAt: new Date().toISOString() }, null, 2),
       ContentType: "application/json",
     })

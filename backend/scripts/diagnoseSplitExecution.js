@@ -40,7 +40,7 @@ if (!PREMIUM_SUBSCRIPTION_ADDRESS) {
 const provider = createRpcProvider();
 const contract = new ethers.Contract(PREMIUM_SUBSCRIPTION_ADDRESS, ABI, provider);
 
-const pending = await findFinalizedNeedingSplit();
+const pending = await findFinalizedNeedingSplit(PREMIUM_SUBSCRIPTION_ADDRESS);
 console.log(`${pending.length} FINALIZED request(s) awaiting a split.\n`);
 
 if (pending.length === 0) {

@@ -54,6 +54,9 @@ import { startPremiumSubscriptionWatcher } from "./utils/premiumSubscriptionWatc
 import { startPnlAutoFinalizeScheduler } from "./utils/pnlAutoFinalizeScheduler.js";
 import { startPnlSplitExecutionScheduler } from "./utils/pnlSplitExecutionScheduler.js";
 import { startSubscriptionRevenueSweepScheduler } from "./utils/subscriptionRevenueSweepScheduler.js";
+import { startArgusV2Watcher } from "./utils/argusV2Watcher.js";
+import { startArgusV2SplitScheduler } from "./utils/argusV2SplitScheduler.js";
+import { startArgusV2SweepScheduler } from "./utils/argusV2SweepScheduler.js";
 import { startWalletAlertScheduler } from "./utils/walletAlertScheduler.js";
 import { startTokenPriceAlertScheduler } from "./utils/tokenPriceAlertScheduler.js";
 import { startPortfolioAlertScheduler } from "./utils/portfolioAlertScheduler.js";
@@ -199,6 +202,10 @@ app.listen(PORT, () => {
   safeStart("PnL auto-finalize scheduler", startPnlAutoFinalizeScheduler);
   safeStart("PnL split execution scheduler", startPnlSplitExecutionScheduler);
   safeStart("Subscription revenue sweep scheduler", startSubscriptionRevenueSweepScheduler);
+  // ArgusV2 (UUPS PnL statement V2) runs alongside V1. Each no-ops unless ARGUS_V2_ADDRESS is set.
+  safeStart("ArgusV2 watcher", startArgusV2Watcher);
+  safeStart("ArgusV2 split scheduler", startArgusV2SplitScheduler);
+  safeStart("ArgusV2 sweep scheduler", startArgusV2SweepScheduler);
 
   // Premium Feature #3 (Telegram alerts) — see migrations/009_alerts.sql. Reuses the Telegram
   // link every premium feature already authenticates against; no separate linking flow.

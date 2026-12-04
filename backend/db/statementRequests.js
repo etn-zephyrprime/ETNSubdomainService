@@ -6,13 +6,18 @@ import { query } from "./pool.js";
 // client-submitted claim. periodType/year identify one of the four fixed reporting periods (see
 // backend/services/periodTypes.js); logIndex is the log's own on-chain identity, used for dedup.
 
-export async function createFromPurchase({ txHash, logIndex, periodType, year, trackedWallet, payerWallet, amountPaidWei, costModel = "fifo" }) {
+export const NATIVE_TOKEN = "0x0000000000000000000000000000000000000000";
+
+// contractAddress/payToken identify the PnL contract and pay token the purchase was made in (native
+// ETN is the zero address). Rows written before the ArgusV2 migration have both NULL and are read as
+// the V1 contract and ETN by the scoped queries below.
+export async function createFromPurchase({ txHash, logIndex, periodType, year, trackedWallet, payerWallet, amountPaidWei, costModel = "fifo", contractAddress, payToken = NATIVE_TOKEN }) {
   const res = await query(
-    `INSERT INTO statement_requests (tx_hash, log_index, period_type, year, tracked_wallet, payer_wallet, amount_paid_wei, cost_model)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    `INSERT INTO statement_requests (tx_hash, log_index, period_type, year, tracked_wallet, payer_wallet, amount_paid_wei, cost_model, contract_address, pay_token)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      ON CONFLICT (tx_hash, log_index) DO NOTHING
      RETURNING *`,
-    [txHash, logIndex, periodType, year, trackedWallet.toLowerCase(), payerWallet.toLowerCase(), amountPaidWei.toString(), costModel]
+    [txHash, logIndex, periodType, year, trackedWallet.toLowerCase(), payerWallet.toLowerCase(), amountPaidWei.toString(), costModel, contractAddress.toLowerCase(), payToken.toLowerCase()]
   );
   return res?.rows[0] || null; // null if this exact (tx_hash, log_index) was already recorded
 }
@@ -132,11 +137,14 @@ export async function finalizeByAutoTimeout(id) {
 
 /** FINALIZED rows with real money on the table and no split executed yet — the split scheduler's
  * work queue. A free member purchase (amount_paid_wei = 0) never appears here; nothing to split. */
-export async function findFinalizedNeedingSplit() {
+export async function findFinalizedNeedingSplit(contractAddress, payToken = NATIVE_TOKEN) {
   const res = await query(
     `SELECT sr.* FROM statement_requests sr
      LEFT JOIN buy_and_burn_log bb ON bb.statement_request_id = sr.id
-     WHERE sr.status = 'FINALIZED' AND sr.amount_paid_wei > 0 AND bb.id IS NULL`
+     WHERE sr.status = 'FINALIZED' AND sr.amount_paid_wei > 0 AND bb.id IS NULL
+       AND COALESCE(sr.contract_address, $1) = $1
+       AND COALESCE(sr.pay_token, $2) = $2`,
+    [contractAddress.toLowerCase(), payToken.toLowerCase()]
   );
   return res?.rows || [];
 }
@@ -153,14 +161,18 @@ export async function findFinalizedNeedingSplit() {
  * A REFUNDED row or one with an existing buy_and_burn_log row already left the contract's actual
  * balance too (via refundPnlPeriod / executeSplitForPeriod), so correctly excluded here — this is
  * "still sitting in the contract, spoken for", not "every PnL request that ever existed". */
-export async function getTotalPnlEscrowOwed() {
+export async function getTotalPnlEscrowOwed(contractAddress, payToken = NATIVE_TOKEN) {
   const res = await query(
     `SELECT COALESCE(SUM(sr.amount_paid_wei), 0) AS total
      FROM statement_requests sr
      LEFT JOIN buy_and_burn_log bb ON bb.statement_request_id = sr.id
-     WHERE
-       (sr.status IN ('PAID', 'PENDING_GENERATION', 'GENERATED') AND sr.first_viewed_at IS NULL)
-       OR (sr.status = 'FINALIZED' AND sr.amount_paid_wei > 0 AND bb.id IS NULL)`
+     WHERE COALESCE(sr.contract_address, $1) = $1
+       AND COALESCE(sr.pay_token, $2) = $2
+       AND (
+         (sr.status IN ('PAID', 'PENDING_GENERATION', 'GENERATED') AND sr.first_viewed_at IS NULL)
+         OR (sr.status = 'FINALIZED' AND sr.amount_paid_wei > 0 AND bb.id IS NULL)
+       )`,
+    [contractAddress.toLowerCase(), payToken.toLowerCase()]
   );
   return res?.rows[0]?.total || "0";
 }

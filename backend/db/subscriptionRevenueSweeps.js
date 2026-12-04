@@ -27,12 +27,14 @@ export async function insertSubscriptionRevenueSweep({
   coreReceived,
   coreBurned,
   operatorAddress,
+  payToken = null,
+  contractAddress = null,
 }) {
   await query(
     `INSERT INTO subscription_revenue_sweeps
        (amount_swept_wei, balance_at_sweep_wei, pnl_owed_at_sweep_wei, block_number,
-        swap_and_burn_tx_hash, core_received, core_burned, operator_address)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        swap_and_burn_tx_hash, core_received, core_burned, operator_address, pay_token, contract_address)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
     [
       amountSweptWei.toString(),
       balanceAtSweepWei.toString(),
@@ -42,6 +44,8 @@ export async function insertSubscriptionRevenueSweep({
       coreReceived,
       coreBurned,
       operatorAddress.toLowerCase(),
+      payToken ? payToken.toLowerCase() : null,
+      contractAddress ? contractAddress.toLowerCase() : null,
     ]
   );
 }

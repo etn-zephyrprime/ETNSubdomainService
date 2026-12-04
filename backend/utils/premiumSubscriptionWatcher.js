@@ -148,6 +148,7 @@ async function handlePnlPeriodPurchased(event) {
     payerWallet: payer,
     amountPaidWei: amountPaid,
     costModel: intent?.cost_model ?? "fifo",
+    contractAddress: PREMIUM_SUBSCRIPTION_ADDRESS,
   });
   if (created) {
     if (intent) await markStatementOrderIntentConsumed(intent.id);

@@ -19,7 +19,7 @@ export async function upsertMembership(walletAddress, tier, expiryTimestamp, txH
     `INSERT INTO premium_memberships (wallet_address, ${column}, last_tx_hash, updated_at)
      VALUES ($1, $2, $3, now())
      ON CONFLICT (wallet_address) DO UPDATE
-       SET ${column} = EXCLUDED.${column},
+       SET ${column} = GREATEST(premium_memberships.${column}, EXCLUDED.${column}),
            last_tx_hash = EXCLUDED.last_tx_hash,
            updated_at = now()`,
     [walletAddress.toLowerCase(), expiryTimestamp, txHash]

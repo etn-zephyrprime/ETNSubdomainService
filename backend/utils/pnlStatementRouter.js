@@ -17,6 +17,7 @@ import { getTotalCoreBurnedBySweeps } from "../db/subscriptionRevenueSweeps.js";
 import { generateStatement } from "../services/pnlStatementGenerator.js";
 import { periodTypeLabel } from "../services/periodTypes.js";
 import { verifyWalletOwnership } from "./walletAuth.js";
+import { isArgusV2Request, ARGUS_V2_ABI, ARGUS_V2_ADDRESS } from "./argusV2.js";
 
 const PREMIUM_SUBSCRIPTION_ADDRESS = process.env.PREMIUM_SUBSCRIPTION_ADDRESS;
 const R2_PUBLIC_URL = process.env.R2_PUBLIC_URL;
@@ -208,9 +209,14 @@ router.post("/pnl/statement/:requestId/refund", async (req, res) => {
   try {
     const provider = createRpcProvider();
     const wallet = new ethers.Wallet(process.env.BACKEND_PRIVATE_KEY, provider);
-    const contract = new ethers.Contract(PREMIUM_SUBSCRIPTION_ADDRESS, PREMIUM_SUBSCRIPTION_ABI, wallet);
+    const v2 = isArgusV2Request(request);
+    const contract = v2
+      ? new ethers.Contract(ARGUS_V2_ADDRESS, ARGUS_V2_ABI, wallet)
+      : new ethers.Contract(PREMIUM_SUBSCRIPTION_ADDRESS, PREMIUM_SUBSCRIPTION_ABI, wallet);
 
-    const tx = await contract.refundPnlPeriod(request.payer_wallet, request.amount_paid_wei, { gasLimit: REFUND_GAS_LIMIT });
+    const tx = v2
+      ? await contract.refundPnlPeriod(request.pay_token, request.payer_wallet, request.amount_paid_wei, { gasLimit: REFUND_GAS_LIMIT })
+      : await contract.refundPnlPeriod(request.payer_wallet, request.amount_paid_wei, { gasLimit: REFUND_GAS_LIMIT });
     const receipt = await tx.wait();
     if (!receipt || receipt.status !== 1) throw new Error("refundPnlPeriod transaction failed");
 
