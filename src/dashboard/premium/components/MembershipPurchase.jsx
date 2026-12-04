@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { ethers } from "ethers";
 import { Crown, TriangleAlert } from "lucide-react";
 import DashboardPanel from "./DashboardPanel.jsx";
 import DashboardButton from "./DashboardButton.jsx";
 import { usePremiumSubscription } from "../../../hooks/usePremiumSubscription.js";
+import { ARGUS_V2_CORE_TOKEN } from "../../../config.js";
+import { NATIVE_PAY_TOKEN, formatPayAmount } from "../../../utils/argusV2.js";
 import { green, mutedLight, border, panel2, error as errorColor, orange, orangeGlow, monoFont } from "../../theme.js";
 
 const MONTH_OPTIONS = [1, 3, 6, 12];
@@ -74,6 +75,7 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
     isConfigured,
     getMembershipPricePerMonth,
     getAnnualMembershipPricePerYear,
+    getMembershipCharge,
     getMembershipExpiry,
     getAnnualMembershipExpiry,
     subscribe,
@@ -93,13 +95,15 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
   const [numYears, setNumYears] = useState(1);
   const [txHash, setTxHash] = useState(null);
   const [txSuccess, setTxSuccess] = useState(false);
+  const [payToken, setPayToken] = useState(NATIVE_PAY_TOKEN);
+  const [totalWei, setTotalWei] = useState(null);
 
   const refresh = useCallback(async () => {
     if (!isConfigured) return;
     try {
       const [monthPrice, yearPrice, monthExp, yearExp] = await Promise.all([
-        getMembershipPricePerMonth(),
-        getAnnualMembershipPricePerYear(),
+        getMembershipPricePerMonth(payToken),
+        getAnnualMembershipPricePerYear(payToken),
         wallet?.account ? getMembershipExpiry(wallet.account) : Promise.resolve(null),
         wallet?.account ? getAnnualMembershipExpiry(wallet.account) : Promise.resolve(null),
       ]);
@@ -112,11 +116,27 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
       console.error("Failed to load membership status:", err);
       setLoadError("Couldn't load membership status");
     }
-  }, [isConfigured, getMembershipPricePerMonth, getAnnualMembershipPricePerYear, getMembershipExpiry, getAnnualMembershipExpiry, wallet?.account]);
+  }, [isConfigured, payToken, getMembershipPricePerMonth, getAnnualMembershipPricePerYear, getMembershipExpiry, getAnnualMembershipExpiry, wallet?.account]);
 
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  // The amount the contract will charge for the selected length and token, CORE discount included.
+  useEffect(() => {
+    if (!isConfigured) return;
+    let cancelled = false;
+    getMembershipCharge(payToken, tier === "annual" ? numYears : numMonths, tier === "annual")
+      .then((total) => {
+        if (!cancelled) setTotalWei(total);
+      })
+      .catch(() => {
+        if (!cancelled) setTotalWei(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isConfigured, payToken, tier, numMonths, numYears, getMembershipCharge]);
 
   // Recomputed from scratch on every monthlyExpiry/annualExpiry change rather than stored in its
   // own state — it's a pure derivation of the two expiries already held above, nothing about it
@@ -153,8 +173,8 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
       await wallet.ensureCorrectNetwork();
       const signer = await wallet.getSigner();
       const result = isAnnual
-        ? await subscribeAnnual(numYears, pricePerYear, signer)
-        : await subscribe(numMonths, pricePerMonth, signer);
+        ? await subscribeAnnual(payToken, numYears, signer)
+        : await subscribe(payToken, numMonths, signer);
       setTxHash(result.txHash);
       setTxSuccess(true);
       await refresh();
@@ -256,8 +276,19 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
       </div>
 
       <div style={{ fontSize: 13, color: mutedLight, marginBottom: 16 }}>
-        Price: {pricePerUnit != null ? <b style={{ color: "#fff" }}>{ethers.formatEther(pricePerUnit)} ETN / {isAnnual ? "year" : "month"}</b> : "Loading…"}
+        Price: {pricePerUnit != null ? <b style={{ color: "#fff" }}>{formatPayAmount(pricePerUnit, payToken)} / {isAnnual ? "year" : "month"}</b> : "Loading…"}
       </div>
+
+      <label style={{ fontSize: 11, color: mutedLight, display: "block", marginBottom: 6 }}>Pay with</label>
+      <select
+        value={payToken}
+        onChange={(e) => setPayToken(e.target.value)}
+        disabled={loading}
+        style={{ width: "100%", padding: "10px 12px", borderRadius: 6, border: `1px solid ${border}`, background: panel2, color: "#fff", fontFamily: monoFont, fontSize: 13, marginBottom: 16 }}
+      >
+        <option value={NATIVE_PAY_TOKEN}>ETN</option>
+        {ARGUS_V2_CORE_TOKEN && <option value={ARGUS_V2_CORE_TOKEN}>CORE</option>}
+      </select>
 
       <label style={{ fontSize: 11, color: mutedLight, display: "block", marginBottom: 6 }}>
         {isAnnual ? "Years" : "Months"} to purchase{isActive ? " (extends your current expiry)" : ""}
@@ -285,9 +316,9 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
         ))}
       </div>
 
-      {pricePerUnit != null && (
+      {totalWei != null && (
         <div style={{ fontSize: 12, color: mutedLight, marginBottom: 16 }}>
-          Total: <b style={{ color: "#fff" }}>{ethers.formatEther(pricePerUnit * BigInt(numUnits))} ETN</b>
+          Total: <b style={{ color: "#fff" }}>{formatPayAmount(totalWei, payToken)}</b>
         </div>
       )}
 
