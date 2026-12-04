@@ -153,6 +153,10 @@ export const ARGUS_V2_ADDRESS =
 export const ARGUS_V2_CORE_TOKEN =
   import.meta.env.VITE_ARGUS_V2_CORE_TOKEN || "0x309B916b3A90cb3E071697Ea9680e9217A30066f";
 
+// CLUB token on mainnet. ArgusV2 burns it as the second burn token (sent to the dead address).
+export const ARGUS_V2_CLUB_TOKEN =
+  import.meta.env.VITE_ARGUS_V2_CLUB_TOKEN || "0xC9FC4AB00911793D99b5c7Bd01f01203C21D4131";
+
 export const PREMIUM_SUBSCRIPTION_ADDRESS =
   import.meta.env.VITE_PREMIUM_SUBSCRIPTION_ADDRESS || "0x05Cc5a4Cbf18113f7e9c1675a0Ffc702BA7876E1";
 

@@ -356,7 +356,7 @@ export default function PortfolioDashboardSection({ onSelectToken, onViewDemo, o
           Membership panel FIRST, above the portfolio it unlocks. An active member normally gets it back at
           the bottom instead (see below) — UNLESS their access is about to lapse (showMembershipAtTop), in
           which case the renewal reminder belongs right here too, not buried under everything else. */}
-      {showMembershipAtTop && membershipPanel}
+      {showMembershipAtTop && <div style={{ marginBottom: 24 }}>{membershipPanel}</div>}
 
       <div style={{ marginBottom: 20 }}>
         <style>{`

@@ -1,7 +1,7 @@
 import { useState, useCallback } from "react";
 import { ethers } from "ethers";
-import { ARGUS_V2_ADDRESS, ARGUS_V2_CORE_TOKEN, PREMIUM_SUBSCRIPTION_ADDRESS, RPC_URL } from "../config.js";
-import { ARGUS_V2_ABI, PREMIUM_V1_ABI } from "../abis/argusV2Abi.js";
+import { ARGUS_V2_ADDRESS, ARGUS_V2_CLUB_TOKEN, ARGUS_V2_CORE_TOKEN, PREMIUM_SUBSCRIPTION_ADDRESS, RPC_URL } from "../config.js";
+import { ARGUS_V2_ABI, PREMIUM_V1_ABI, ROUTER_QUOTE_ABI } from "../abis/argusV2Abi.js";
 import { applyCoreDiscount, ensureErc20Allowance, isNativePayToken } from "../utils/argusV2.js";
 
 // Fixed 30-day month / 365-day year, matching PremiumSubscription.sol's own SECONDS_PER_MONTH/
@@ -93,6 +93,35 @@ export function usePremiumSubscription() {
     return v1 + v2;
   }, [getReadContract, getV1ReadContract]);
 
+  // Rough estimate of what a purchase burns, mirroring ArgusV2's split: devShareBps goes to the dev
+  // wallet, and the rest is split across the burn registry by bps (CORE first, CLUB takes the
+  // remainder). Each slice is priced through the router, so this is a quote, not a guarantee.
+  const getBurnEstimate = useCallback(async (payToken, totalWei) => {
+    if (!totalWei || totalWei === 0n) return null;
+    const contract = getReadContract();
+    const [devBps, coreCfg, clubCfg, routerAddress] = await Promise.all([
+      contract.devShareBps(),
+      contract.burnTokens(ARGUS_V2_CORE_TOKEN),
+      contract.burnTokens(ARGUS_V2_CLUB_TOKEN),
+      contract.swapRouter(),
+    ]);
+    const pool = totalWei - (totalWei * BigInt(devBps)) / 10000n;
+    const coreSlice = (pool * BigInt(coreCfg.bps)) / 10000n;
+    const clubSlice = pool - coreSlice;
+
+    const router = new ethers.Contract(routerAddress, ROUTER_QUOTE_ABI, contract.runner);
+    const outFor = async (burnToken, amount) => {
+      if (payToken.toLowerCase() === burnToken.toLowerCase()) return amount;
+      const path = await contract.getSwapPath(payToken, burnToken);
+      if (path.length < 2) return null;
+      const amounts = await router.getAmountsOut(amount, path);
+      return amounts[amounts.length - 1];
+    };
+
+    const [coreBurn, clubBurn] = await Promise.all([outFor(ARGUS_V2_CORE_TOKEN, coreSlice), outFor(ARGUS_V2_CLUB_TOKEN, clubSlice)]);
+    return { coreBurn, clubBurn };
+  }, [getReadContract]);
+
   const subscribe = useCallback(async (payToken, numMonths, signer) => {
     setLoading(true);
     setError(null);
@@ -151,6 +180,7 @@ export function usePremiumSubscription() {
     getIsAnnualMember,
     getTotalCoreBurned,
     getMembershipCharge,
+    getBurnEstimate,
     subscribe,
     subscribeAnnual,
     loading,

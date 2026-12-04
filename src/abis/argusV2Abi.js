@@ -16,7 +16,13 @@ export const ARGUS_V2_ABI = [
   "function purchasePnlPeriods(address payToken, address trackedWallet, tuple(uint8 periodType, uint16 year, uint64 periodEnd)[] periods, bytes32 activatedDomainNode) payable",
   "function subscribe(address payToken, uint256 numMonths) payable",
   "function subscribeAnnual(address payToken, uint256 numYears) payable",
+  "function devShareBps() view returns (uint16)",
+  "function burnTokens(address) view returns (uint16 bps, uint8 method)",
+  "function getSwapPath(address payToken, address burnToken) view returns (address[])",
+  "function swapRouter() view returns (address)",
 ];
+
+export const ROUTER_QUOTE_ABI = ["function getAmountsOut(uint256 amountIn, address[] path) view returns (uint256[])"];
 
 // The V1 contract (PlanetZephyrosPnLStatement) is still live for in-flight requests, and its expiries
 // and burn total are still shown alongside V2's.
