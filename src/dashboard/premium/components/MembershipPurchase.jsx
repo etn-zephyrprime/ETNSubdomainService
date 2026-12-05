@@ -377,11 +377,16 @@ export default function MembershipPurchase({ wallet, onMembershipChange, onExpir
         Where each payment goes:{" "}
         {burnShares ? (
           <b style={{ color: "#fff", display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-            {burnShares.devPct}% to the dev wallet · {burnShares.corePct}%
-            <img src="/token-logos/CORE.png" alt="CORE" style={{ width: 16, height: 16, objectFit: "contain" }} />
-            burns CORE · {burnShares.clubPct}%
-            <img src="/token-logos/CLUB.png" alt="CLUB" style={{ width: 16, height: 16, objectFit: "contain" }} />
-            burns CLUB
+            {burnShares.devPct}% to the dev wallet · {burnShares.corePct}% burns{" "}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              CORE
+              <img src="/token-logos/CORE.png" alt="CORE" style={{ width: 16, height: 16, objectFit: "contain" }} />
+            </span>
+            {" · "}{burnShares.clubPct}% burns{" "}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              CLUB
+              <img src="/token-logos/CLUB.png" alt="CLUB" style={{ width: 16, height: 16, objectFit: "contain" }} />
+            </span>
           </b>
         ) : (
           "loading…"
