@@ -7,22 +7,18 @@ import { formatUsdPrice, formatCompact, formatChartDate } from "../utils/format.
 import SparklineChart from "./SparklineChart.jsx";
 import CandlestickChart, { alignVolumeToCandles } from "./CandlestickChart.jsx";
 
-// Price candles come from three places, by range:
-//  - 7D / 90D: this app's own /etn-candles (KuCoin ETN-USDT) — 5-minute candles for 7D (2,016 points)
-//    and 12-hour for 90D (2 a day). CoinGecko's free OHLC can't do either: its candle size is fixed by
-//    range (4h up to 30 days, 4 DAYS beyond — 90D was 23 candles) and it has no 5-minute OHLC at all.
-//    A 5-minute series is far too dense for candlesticks (they'd be sub-pixel), so 7D is drawn as a
-//    line (`line: true`); 90D stays candles. If KuCoin is unavailable, both fall back to CoinGecko's.
-//  - 30D: live CoinGecko OHLC (4-hour candles, 6 a day — already what's wanted).
-//  - 1Y / All: this app's own price_points cache (tokenChartRouter.js's /etn-price-history) — daily
-//    close only, no OHLC/volume, which is why they're a line chart, same as Market Cap.
-// Market Cap (all non-long ranges) always comes from CoinGecko's market_chart.
+// Price candles come from two places, by range:
+//  - 7D / 90D / 1Y / All: this app's own /etn-candles (KuCoin ETN-USDT). 7D is 5-minute candles (drawn as
+//    a close-price line, since 2,016 candlesticks would be sub-pixel), 90D is 12-hour, 1Y and All are daily.
+//    If KuCoin is unavailable, these fall back to CoinGecko's own (coarser) candles.
+//  - 30D: live CoinGecko OHLC (4-hour candles, 6 a day).
+// Market Cap always comes from CoinGecko's market_chart.
 const RANGES = [
   { id: "7", label: "7D", days: 7, fine: true, line: true },
   { id: "30", label: "30D", days: 30 },
   { id: "90", label: "90D", days: 90, fine: true },
-  { id: "1y", label: "1Y", longRange: true },
-  { id: "all", label: "All", longRange: true },
+  { id: "365", label: "1Y", days: 365, fine: true },
+  { id: "all", label: "All", days: "max", fine: true },
 ];
 const METRICS = [
   { id: "price", label: "Price" },
@@ -59,46 +55,23 @@ function Pill({ active, onClick, children }) {
 // line/area chart.
 export default function EtnPriceChart() {
   const { getMarketChart, getOhlc } = useCoinGecko();
-  const { getEtnPriceHistory, getEtnCandles } = useEtnPriceHistory();
+  const { getEtnCandles } = useEtnPriceHistory();
 
   const [range, setRange] = useState("30");
   const [metric, setMetric] = useState("price");
   const [chartData, setChartData] = useState(null);
   const [ohlc, setOhlc] = useState(null);
   const [fineCandles, setFineCandles] = useState(null); // /etn-candles rows for a `fine` range, when available
-  const [longRangePoints, setLongRangePoints] = useState(null);
   const [error, setError] = useState(null);
 
   const rangeConfig = RANGES.find((r) => r.id === range);
-  const isLongRange = rangeConfig.longRange === true;
-
-  // Long range (1Y/All) forces the Price metric — there's no long-range market cap series backed
-  // by price_points (it only ever stores a price, see pnlPricing.js), so Market Cap wouldn't have
-  // anything to show.
-  useEffect(() => {
-    if (isLongRange && metric !== "price") setMetric("price");
-  }, [isLongRange, metric]);
 
   useEffect(() => {
     let cancelled = false;
     setChartData(null);
     setOhlc(null);
     setFineCandles(null);
-    setLongRangePoints(null);
     setError(null);
-
-    if (isLongRange) {
-      getEtnPriceHistory(range)
-        .then((res) => {
-          if (cancelled) return;
-          setLongRangePoints(res.points || []);
-        })
-        .catch((err) => {
-          console.error("Failed to load long-range ETN price history:", err);
-          if (!cancelled) setError("Couldn't load ETN price history — try again shortly.");
-        });
-      return () => { cancelled = true; };
-    }
 
     const days = rangeConfig.days;
     // A `fine` range wants the KuCoin candles; if that fails it quietly falls back to CoinGecko's own
@@ -127,7 +100,7 @@ export default function EtnPriceChart() {
         if (!cancelled) setError("Couldn't load ETN price history — try again shortly.");
       });
     return () => { cancelled = true; };
-  }, [range, isLongRange, rangeConfig, getMarketChart, getOhlc, getEtnPriceHistory, getEtnCandles]);
+  }, [range, rangeConfig, getMarketChart, getOhlc, getEtnCandles]);
 
   const candles = useMemo(() => {
     if (fineCandles) {
@@ -160,20 +133,7 @@ export default function EtnPriceChart() {
     return chartData.market_caps.map(([ms, value]) => ({ label: new Date(ms).toISOString(), value }));
   }, [chartData]);
 
-  // price_points rows are already oldest-first (see getPricePointsSince) with real ISO timestamps.
-  const longRangeSeries = useMemo(() => {
-    if (!Array.isArray(longRangePoints)) return [];
-    return longRangePoints.map((p) => ({ label: p.timestamp, value: p.priceUsd }));
-  }, [longRangePoints]);
-
   const stats = useMemo(() => {
-    if (isLongRange) {
-      if (longRangeSeries.length === 0) return null;
-      const values = longRangeSeries.map((p) => p.value);
-      const current = values[values.length - 1];
-      const first = values[0];
-      return { current, high: Math.max(...values), low: Math.min(...values), changePct: first ? ((current - first) / first) * 100 : 0 };
-    }
     if (metric === "price") {
       if (!candles || candles.length === 0) return null;
       const current = candles[candles.length - 1].close;
@@ -191,24 +151,22 @@ export default function EtnPriceChart() {
     const current = values[values.length - 1];
     const first = values[0];
     return { current, high: Math.max(...values), low: Math.min(...values), changePct: first ? ((current - first) / first) * 100 : 0 };
-  }, [isLongRange, metric, candles, marketCapSeries, longRangeSeries, rangeConfig, fineCandles]);
+  }, [metric, candles, marketCapSeries, rangeConfig, fineCandles]);
 
-  const formatValue = isLongRange || metric === "price" ? formatUsdPrice : (v) => `$${formatCompact(v)}`;
+  const formatValue = metric === "price" ? formatUsdPrice : (v) => `$${formatCompact(v)}`;
 
   return (
     <div style={{ padding: 16, borderRadius: 12, background: panel2, border: `1px solid ${border}`, marginBottom: 24 }}>
       <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 14 }}>
         <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: 1, textTransform: "uppercase", color: muted }}>
-          <TokenLogo address="NATIVE" label="ETN" size={16} spacing={7} />ETN {isLongRange || metric === "price" ? "Price" : "Market Cap"}
+          <TokenLogo address="NATIVE" label="ETN" size={16} spacing={7} />ETN {metric === "price" ? "Price" : "Market Cap"}
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 12px", maxWidth: "100%" }}>
-          {!isLongRange && (
-            <div style={{ display: "flex", gap: 6 }}>
-              {METRICS.map((m) => (
-                <Pill key={m.id} active={m.id === metric} onClick={() => setMetric(m.id)}>{m.label}</Pill>
-              ))}
-            </div>
-          )}
+          <div style={{ display: "flex", gap: 6 }}>
+            {METRICS.map((m) => (
+              <Pill key={m.id} active={m.id === metric} onClick={() => setMetric(m.id)}>{m.label}</Pill>
+            ))}
+          </div>
           <div style={{ display: "flex", gap: 6 }}>
             {RANGES.map((r) => (
               <Pill key={r.id} active={r.id === range} onClick={() => setRange(r.id)}>{r.label}</Pill>
@@ -246,10 +204,7 @@ export default function EtnPriceChart() {
             </div>
           </div>
 
-          {isLongRange ? (
-            // Thinner than the default 2 — a fixed 1.25px (not viewBox units, which stretch with the card).
-            <SparklineChart data={longRangeSeries} height={140} formatValue={formatValue} formatLabel={formatChartDate} strokeWidth={1.25} nonScalingStroke />
-          ) : metric === "price" ? (
+          {metric === "price" ? (
             rangeConfig.line && fineCandles ? (
               <SparklineChart data={candleLineSeries} height={140} formatValue={formatValue} formatLabel={formatChartDate} strokeWidth={1.25} nonScalingStroke />
             ) : (

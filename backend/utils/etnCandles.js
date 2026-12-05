@@ -22,6 +22,10 @@ const MAX_WINDOWS = 12; // hard stop on paging (7D at 5 min needs 2)
 export const ETN_CANDLE_RANGES = {
   "7": { type: "5min", stepSec: 300, days: 7, ttlMs: 60 * 1000 },
   "90": { type: "12hour", stepSec: 12 * 60 * 60, days: 90, ttlMs: 30 * 60 * 1000 },
+  // "365" = 1Y, "all" = everything since KuCoin's listing (3000 days reaches back before it; the
+  // candles simply start at the first real trade). Both are daily candles.
+  "365": { type: "1day", stepSec: 24 * 60 * 60, days: 365, ttlMs: 60 * 60 * 1000 },
+  all: { type: "1day", stepSec: 24 * 60 * 60, days: 3000, ttlMs: 60 * 60 * 1000 },
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
