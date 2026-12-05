@@ -1,6 +1,6 @@
 import { useState, useCallback } from "react";
 import { ethers } from "ethers";
-import { ARGUS_V2_ADDRESS, RPC_URL, PNL_BACKEND_URL } from "../config.js";
+import { ARGUS_V2_ADDRESS, ARGUS_V2_CLUB_TOKEN, ARGUS_V2_CORE_TOKEN, RPC_URL, PNL_BACKEND_URL } from "../config.js";
 import { ARGUS_V2_ABI } from "../abis/argusV2Abi.js";
 import { applyCoreDiscount, ensureErc20Allowance, isNativePayToken } from "../utils/argusV2.js";
 
@@ -25,6 +25,23 @@ export function usePnlPurchase() {
   const getCoreDiscountBps = useCallback(async () => {
     const contract = getReadContract();
     return BigInt(await contract.coreDiscountBps());
+  }, [getReadContract]);
+
+  // Share of each PnL payment that goes to the dev wallet and to each burn, read from ArgusV2's own
+  // split config. The same split applies to statement purchases and to membership revenue.
+  const getBurnShares = useCallback(async () => {
+    const contract = getReadContract();
+    const [devBps, coreCfg, clubCfg] = await Promise.all([
+      contract.devShareBps(),
+      contract.burnTokens(ARGUS_V2_CORE_TOKEN),
+      contract.burnTokens(ARGUS_V2_CLUB_TOKEN),
+    ]);
+    const poolFraction = (10000 - Number(devBps)) / 10000;
+    return {
+      devPct: Number(devBps) / 100,
+      corePct: (poolFraction * Number(coreCfg.bps)) / 100,
+      clubPct: (poolFraction * Number(clubCfg.bps)) / 100,
+    };
   }, [getReadContract]);
 
   // purchasePnlPeriods() itself computes discount eligibility on-chain — this mirrors that same
@@ -146,6 +163,7 @@ export function usePnlPurchase() {
     isConfigured,
     getPayTokenPnlPrice,
     getCoreDiscountBps,
+    getBurnShares,
     getDiscountInfo,
     getQuote,
     computePeriodPrices,
