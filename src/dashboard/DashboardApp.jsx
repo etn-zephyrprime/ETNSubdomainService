@@ -8,6 +8,7 @@ import DashboardNav from "./components/DashboardNav.jsx";
 import MainSectionNav from "./components/MainSectionNav.jsx";
 import EtnPriceChart from "./components/EtnPriceChart.jsx";
 import CoreTierBurnedCard from "./components/CoreTierBurnedCard.jsx";
+import ClubTierBurnedCard from "./components/ClubTierBurnedCard.jsx";
 import DashboardFooter from "./components/DashboardFooter.jsx";
 import AboutArgus from "./components/AboutArgus.jsx";
 import Overview from "./components/Overview.jsx";
@@ -359,6 +360,7 @@ export default function DashboardApp() {
             <>
               <EtnPriceChart />
               <CoreTierBurnedCard />
+              <ClubTierBurnedCard />
             </>
           )}
         </div>

@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { ethers } from "ethers";
-import { Flame } from "lucide-react";
 import DashboardPanel from "../premium/components/DashboardPanel.jsx";
 import { usePremiumSubscription } from "../../hooks/usePremiumSubscription.js";
 import { formatEtnBalance } from "../utils/format.js";
@@ -54,7 +53,7 @@ export default function CoreTierBurnedCard() {
   return (
     <DashboardPanel style={{ width: "100%", maxWidth: 600, margin: "16px auto 0", boxSizing: "border-box" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
-        <Flame size={18} color={green} />
+        <img src="/token-logos/CORE.png" alt="CORE" style={{ width: 22, height: 22, objectFit: "contain" }} />
         <div style={{ fontSize: 13, fontWeight: 800, letterSpacing: 0.6, textTransform: "uppercase", color: "#fff" }}>
           Total CORE Burned
         </div>

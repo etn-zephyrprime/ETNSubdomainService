@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { Flame } from "lucide-react";
 import Panel from "./Panel.jsx";
 import { useClubBurn } from "../hooks/useClubBurn.js";
 import { formatEth } from "../utils/format.js";
@@ -36,7 +35,7 @@ export default function ClubBurnedCard() {
   return (
     <Panel style={{ width: "100%", maxWidth: 600, margin: "16px auto 0", boxSizing: "border-box" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
-        <Flame size={18} color={green} />
+        <img src="/token-logos/CLUB.png" alt="CLUB" style={{ width: 22, height: 22, objectFit: "contain" }} />
         <div style={{ fontSize: 13, fontWeight: 800, letterSpacing: 0.6, textTransform: "uppercase", color: "#fff" }}>
           Total CLUB Burned
         </div>
