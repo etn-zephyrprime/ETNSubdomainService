@@ -93,6 +93,11 @@ export function usePremiumSubscription() {
     return v1 + v2;
   }, [getReadContract, getV1ReadContract]);
 
+  // Lifetime CLUB burned via ArgusV2's own split. V1 never burned CLUB, so only V2 is read.
+  const getTotalClubBurned = useCallback(async () => {
+    return await getReadContract().totalBurned(ARGUS_V2_CLUB_TOKEN);
+  }, [getReadContract]);
+
   // Rough estimate of what a purchase burns, mirroring ArgusV2's split: devShareBps goes to the dev
   // wallet, and the rest is split across the burn registry by bps (CORE first, CLUB takes the
   // remainder). Each slice is priced through the router, so this is a quote, not a guarantee.
@@ -201,6 +206,7 @@ export function usePremiumSubscription() {
     getIsMembershipActive,
     getIsAnnualMember,
     getTotalCoreBurned,
+    getTotalClubBurned,
     getMembershipCharge,
     getBurnEstimate,
     getBurnShares,
