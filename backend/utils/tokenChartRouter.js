@@ -392,7 +392,7 @@ router.get("/etn-candles", async (req, res) => {
   const range = String(req.query.range || "");
   const cfg = ETN_CANDLE_RANGES[range];
   if (!cfg) {
-    return res.status(400).json({ error: "Invalid range — use 7 or 90" });
+    return res.status(400).json({ error: "Invalid range — use 7, 90, 365 or all" });
   }
 
   const cached = etnCandlesCache.get(range);
