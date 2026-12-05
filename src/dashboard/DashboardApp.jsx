@@ -306,8 +306,17 @@ export default function DashboardApp() {
               Argus
             </div>
           </div>
-          <div style={{ fontSize: 13, color: mutedLight, marginTop: 12 }}>
+          <div style={{ fontSize: 13, color: "#fff", marginTop: 8, fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap", justifyContent: "center" }}>
+            featuring
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>CORE<img src="/token-logos/CORE.png" alt="CORE" style={{ width: 16, height: 16, objectFit: "contain" }} /></span>
+            and
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>CLUB<img src="/token-logos/CLUB.png" alt="CLUB" style={{ width: 16, height: 16, objectFit: "contain" }} /></span>
+            burns
+          </div>
+          <div style={{ fontSize: 13, color: mutedLight, marginTop: 12, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, flexWrap: "wrap" }}>
             Live Electroneum network stats and wallet lookup, plus multi-wallet portfolio tracking, PnL, and DeFi position monitoring for Core Tier members.
+            <img src="/token-logos/CORE.png" alt="CORE" style={{ width: 16, height: 16, objectFit: "contain" }} />
+            <img src="/token-logos/CLUB.png" alt="CLUB" style={{ width: 16, height: 16, objectFit: "contain" }} />
           </div>
         </div>
 
