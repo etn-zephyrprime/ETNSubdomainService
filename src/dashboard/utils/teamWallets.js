@@ -38,6 +38,9 @@ export const TEAM_WALLET_ADDRESSES = [
   "0xB62d61E4077dD40d3a152E60F9f678860bAf026F",
   "0xC25CfD4901aA9b43ab81A57b423fd5D17ace9545", // added 2026-09-25 — suspected, not SEAS-verified yet
   "0x3CFa6D6E7e1216393C2cb9393Bc0f411492E33e9", // added 2026-10-19 — confirmed team wallet by the owner
+  "0xabb956edE41EfacBC86f5709962e6fC3F6D63d2f", // added 2026-12-11 — suspected, not SEAS-verified yet
+  "0x0e8519D89947f2a6113Ae3bbaB88A7679BA42932", // added 2026-12-11 — suspected, not SEAS-verified yet
+  "0xaeB81b6F7DDd5C6071c44B29D406FA087FcdEa42", // added 2026-12-11 — suspected, not SEAS-verified yet
 ];
 
 const TEAM_WALLET_SET = new Set(TEAM_WALLET_ADDRESSES.map((a) => a.toLowerCase()));
