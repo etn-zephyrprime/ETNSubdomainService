@@ -176,6 +176,8 @@ export function readConfig() {
       // the USDT network: HTX's chain id and KuCoin's for the same chain (BEP20: 0.01 USDT fee on HTX)
       usdtHtxChain: process.env.ETN_BOT_REFILL_USDT_HTX_CHAIN || "bep20usdt",
       usdtKucoinChain: process.env.ETN_BOT_REFILL_USDT_KUCOIN_CHAIN || "bsc",
+      // BSC RPC for the USDT route HTX -> bot wallet -> KuCoin (KuCoin freezes deposits that come straight from HTX)
+      bscRpc: process.env.ETN_BOT_BSC_RPC_URL || "",
     },
     arbPaper: process.env.ETN_BOT_CEX_ARB_PAPER !== "false",
     arbLive: process.env.ETN_BOT_CEX_ARB_LIVE === "true" && process.env.ETN_BOT_MODE === "live" && kucoinConfigured() && htxConfigured(),
@@ -897,6 +899,11 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
   }
 
   let lastRefillAt = 0;
+  const BSC_USDT = "0x55d398326f99059fF775485246999027B3197955";
+  const BSC_USDT_ABI = ["function balanceOf(address) view returns (uint256)", "function transfer(address to, uint256 amount) returns (bool)"];
+  const bscWallet = cfg.refill?.bscRpc && wallet ? wallet.connect(new ethers.JsonRpcProvider(cfg.refill.bscRpc)) : null;
+  const bscUsdt = bscWallet ? new ethers.Contract(BSC_USDT, BSC_USDT_ABI, bscWallet) : null;
+  const BSC_GAS_MIN = ethers.parseEther("0.002");
   // A refill whose HTX side can't be done (no Withdraw on the key, KuCoin's address not in HTX's address
   // book): off for cfg.cexRetryHours, then retried (switchOff / isOff above). kind ("etn"/"usdt") -> { reason, until }
   const refillOff = new Map();
@@ -930,8 +937,48 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
       }
     }
 
+    // USDT on its way to the bot wallet on BSC (bscUsdt): once it lands there, send it on to KuCoin's BEP20 address.
+    if (ur.pending?.stage === "toWallet") {
+      const p = ur.pending;
+      const wd = (await htxTransfers("USDT", "withdraw")).find((w) => String(w.id) === String(p.id));
+      if (wd && /cancel|reject|error|repeal/.test(wd.state)) {
+        notify(`⚠️ Refill: HTX's ${fmtUsd(p.usd)} USDT withdrawal to the bot wallet was "${wd.state}" — nothing sent`);
+        ur.pending = null;
+        return true;
+      }
+      const have = Number(ethers.formatUnits(await bscUsdt.balanceOf(wallet.address), 18));
+      if (have >= p.usd - p.fee - 0.01) {
+        const dep = await getDepositAddress("USDT", cfg.refill.usdtKucoinChain);
+        if (!dep?.address || dep.memo) {
+          notify(`⏸️ Refill to KuCoin waiting — KuCoin's USDT ${cfg.refill.usdtKucoinChain.toUpperCase()} deposit address isn't available (${fmtUsd(have)} USDT sits in the bot wallet)`);
+          return false;
+        }
+        const gas = await bscWallet.provider.getBalance(wallet.address);
+        if (gas < BSC_GAS_MIN) {
+          notify(`⏸️ Refill to KuCoin waiting — the bot wallet needs BNB on BSC for gas (${fmtUsd(have)} USDT is held)`);
+          return false;
+        }
+        const amount = floorToIncrement(Math.min(have, p.usd - p.fee), 0.000001);
+        const tx = await bscUsdt.transfer(dep.address, ethers.parseUnits(String(amount), 18));
+        p.stage = "toKucoin";
+        p.usd = amount;
+        p.tx = tx.hash;
+        p.at = new Date().toISOString();
+        await saveWithRetry(state);
+        await tx.wait();
+        notify(`📤 Refill: sent ${fmtUsd(amount)} USDT from the bot wallet to KuCoin (BSC) — tx ${tx.hash}`);
+        actedThisTick = true;
+        return true;
+      }
+      if (age(p) > REFILL_STUCK_MS) {
+        notify(`⚠️ Refill: ${fmtUsd(p.usd)} USDT withdrawn from HTX to the bot wallet (id ${p.id}) hasn't arrived after 6h — check HTX and BSC`);
+        ur.pending = null;
+        return true;
+      }
+    }
+
     // USDT on its way to KuCoin: refused by HTX, or arrived in KuCoin's Main account -> into Trade.
-    if (ur.pending && kucoinConfigured()) {
+    if (ur.pending && ur.pending.stage !== "toWallet" && kucoinConfigured()) {
       const p = ur.pending;
       const wd = (await htxTransfers("USDT", "withdraw")).find((w) => String(w.id) === String(p.id));
       if (wd && /cancel|reject|error|repeal/.test(wd.state)) {
@@ -993,29 +1040,33 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
       const [trade, main] = await Promise.all([getBalances("trade"), getBalances("main")]);
       const amount = rules.enabled ? decideUsdtRefill({ kucoinUsdt: trade.USDT + main.USDT, htxUsdt: htx.USDT, fee: rules.fee, withdrawMin: rules.min }, cfg.refill) : 0;
       if (amount) {
-        const dep = await getDepositAddress("USDT", cfg.refill.usdtKucoinChain);
-        if (!dep?.address || dep.memo) {
+        // Via the bot wallet (bscUsdt): HTX pays the wallet here, and the wallet pays KuCoin once it's arrived.
+        const dep = bscUsdt ? null : await getDepositAddress("USDT", cfg.refill.usdtKucoinChain);
+        if (!bscUsdt && (!dep?.address || dep.memo)) {
           switchOff(refillOff, "usdt", "no KuCoin USDT deposit address");
           notify(`⏸️ Refill of KuCoin's USDT off ${retryNote()} — ${dep?.memo ? "KuCoin's USDT deposit address needs a memo" : `create a USDT deposit address on ${cfg.refill.usdtKucoinChain.toUpperCase()} on KuCoin's Deposit page first`}`);
           return false;
         }
+        const to = bscUsdt ? wallet.address : dep.address;
         let id;
         try {
-          id = await htxWithdraw({ currency: "USDT", address: dep.address, amount, chain, fee: rules.fee });
+          id = await htxWithdraw({ currency: "USDT", address: to, amount, chain, fee: rules.fee });
         } catch (err) {
           if (/permission|address|api-not-support|forbidden|white/i.test(err.message)) {
             switchOff(refillOff, "usdt", err.message);
-            notify(`⏸️ Refill of KuCoin's USDT off ${retryNote()} — HTX refused the withdrawal (${err.message}). Add KuCoin's USDT ${cfg.refill.usdtKucoinChain.toUpperCase()} deposit address ${dep.address} to HTX's withdrawal address book (network ${chain}) with API withdrawals allowed.`);
+            notify(`⏸️ Refill of KuCoin's USDT off ${retryNote()} — HTX refused the withdrawal (${err.message}). Add ${bscUsdt ? "the bot wallet" : "KuCoin's USDT " + cfg.refill.usdtKucoinChain.toUpperCase() + " deposit address"} ${to} to HTX's withdrawal address book (network ${chain}) with API withdrawals allowed.`);
             return false;
           }
           throw err;
         }
-        ur.pending = { usd: amount, id, at: new Date().toISOString() };
+        ur.pending = { usd: amount, id, fee: rules.fee, at: new Date().toISOString(), ...(bscUsdt ? { stage: "toWallet" } : {}) };
         ur.count += 1;
         ur.usd += amount;
         ur.feesUsd += rules.fee;
         ur.last = ur.pending.at;
-        notify(`📤 Refill: withdrew ${fmtUsd(amount)} USDT from HTX to KuCoin (${chain}, fee ${rules.fee} USDT; KuCoin had ${fmtUsd(trade.USDT + main.USDT)}) — HTX id ${id}`);
+        notify(bscUsdt
+          ? `📤 Refill: withdrew ${fmtUsd(amount)} USDT from HTX to the bot wallet on BSC (fee ${rules.fee} USDT) — HTX id ${id}`
+          : `📤 Refill: withdrew ${fmtUsd(amount)} USDT from HTX to KuCoin (${chain}, fee ${rules.fee} USDT; KuCoin had ${fmtUsd(trade.USDT + main.USDT)}) — HTX id ${id}`);
         actedThisTick = true;
         return true;
       }
