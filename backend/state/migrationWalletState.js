@@ -1,7 +1,7 @@
 import { S3Client, GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 
-// The public cache migrationWalletTracker.js maintains — one specific wallet's ETN balance history
-// plus its own recent transaction activity, for the ETN Bridge tab's dedicated watch section. Same
+// The public cache migrationWalletTracker.js maintains — the combined ETN balance history of the
+// watched wallets plus their merged recent transaction activity, for the ETN Bridge tab's dedicated watch section. Same
 // bucket/credentials/shape convention as this backend's other caches (e.g. cexBalanceHistoryState.js,
 // its closest sibling).
 const CACHE_KEY = "migration-wallet-history.json";

@@ -1,23 +1,27 @@
 import { getMigrationWalletCache, setMigrationWalletCache } from "../state/migrationWalletState.js";
 
-// Dedicated watch on ONE specific wallet — 0xC25CfD4901aA9b43ab81A57b423fd5D17ace9545, flagged live
+// Dedicated watch on a fixed set of wallets, led by 0xC25CfD4901aA9b43ab81A57b423fd5D17ace9545, flagged live
 // after a ~2.19 BILLION ETN balance appeared on it in a single event (confirmed via Blockscout: its
 // own coin-balance-history has exactly one entry, `transaction_hash: null`, block 16034825,
 // 2026-09-24T20:34:07Z — a balance-level credit outside normal transaction accounting, consistent
 // with a chain-level migration credit rather than an ordinary transfer; this wallet had ZERO regular
 // transactions before or since). Powers the ETN Bridge tab's own dedicated section for it — same
 // event-walk + forward-fill technique as teamWalletsBalanceHistory.js/cexBalanceHistory.js (its
-// closest siblings), just scoped to a single hardcoded address instead of a list, plus this
-// wallet's own recent transaction activity (currently none — the whole point of watching is to
-// notice the FIRST time that changes).
+// closest siblings), scoped to MIGRATION_WALLET_ADDRESSES: their balances are summed into one
+// combined series and their recent transactions merged into one feed.
 //
 // Deliberately its own file rather than folded into cexBalanceHistory.js/teamWalletsBalanceHistory.js
-// — this is a single, specific address of interest, not a member of either of those maintained
-// lists (it isn't a confirmed team wallet or a known exchange), and giving it its own tracker means
+// — these are addresses of interest, not members of either of those maintained
+// lists (not known exchanges; only the first is known to have received the migration credit), and giving them their own tracker means
 // it can poll far more often than either (see POLL_INTERVAL_MS below) without changing either of
 // those files' own daily cadence.
 const EXPLORER_BASE_URL = process.env.EXPLORER_BASE_URL || "https://blockexplorer.electroneum.com";
-export const MIGRATION_WALLET_ADDRESS = "0xC25CfD4901aA9b43ab81A57b423fd5D17ace9545";
+export const MIGRATION_WALLET_ADDRESSES = [
+  "0xC25CfD4901aA9b43ab81A57b423fd5D17ace9545", // flagged after the ~2.19B ETN credit
+  "0xabb956edE41EfacBC86f5709962e6fC3F6D63d2f", // suspected team wallet, not yet verified
+  "0x0e8519D89947f2a6113Ae3bbaB88A7679BA42932", // suspected team wallet, not yet verified
+  "0xaeB81b6F7DDd5C6071c44B29D406FA087FcdEa42", // suspected team wallet, not yet verified
+];
 // Far more frequent than the CEX/team-wallet balance-history caches (daily) — the entire point of
 // this tracker is noticing quickly if this specific, unusually large balance ever starts moving,
 // not just eventually reflecting it in a once-a-day chart.
@@ -36,7 +40,7 @@ const CONFIRMED_LEAD_DAYS = 7;
 // wallet someday acquiring a genuinely long real history) — walking all the way to genesis is fine
 // for a wallet this quiet; this just bounds the worst case, not an expected limit.
 const MAX_PAGES = 100;
-const MAX_TRANSACTIONS_SHOWN = 25;
+const MAX_TRANSACTIONS_SHOWN = 100; // combined across every watched wallet, newest first
 
 function dateKey(isoTimestamp) {
   return isoTimestamp.slice(0, 10);
@@ -83,7 +87,7 @@ async function fetchBalanceEventsAndBiggestCredit(address) {
       try {
         const delta = BigInt(item.delta ?? "0");
         if (delta > 0n && (biggestCredit === null || delta > BigInt(biggestCredit.deltaWei))) {
-          biggestCredit = { date, blockNumber: item.block_number, timestamp: item.block_timestamp, deltaWei: delta.toString() };
+          biggestCredit = { address, date, blockNumber: item.block_number, timestamp: item.block_timestamp, deltaWei: delta.toString() };
         }
       } catch {
         // malformed delta — skip, doesn't affect the balance series itself
@@ -119,50 +123,81 @@ function forwardFill(perDate, startDate, endDate) {
 
 let isRunning = false;
 
+/** Merges every wallet's transaction list into one feed, newest first. A transfer between two watched
+ * wallets appears in both lists, so dedupe by hash. Pure. Exported for tests. */
+export function combineTransactions(lists, limit = MAX_TRANSACTIONS_SHOWN) {
+  const byHash = new Map();
+  for (const tx of lists.flat()) if (!byHash.has(tx.hash)) byHash.set(tx.hash, tx);
+  return [...byHash.values()].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)).slice(0, limit);
+}
+
+/** Adds several per-wallet `{date, balance}` series (same date range) into one combined series. Pure.
+ * Exported for tests. */
+export function sumSeries(seriesList) {
+  const totals = new Map();
+  for (const series of seriesList) for (const p of series) totals.set(p.date, (totals.get(p.date) ?? 0n) + BigInt(p.balance));
+  return [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([date, balance]) => ({ date, balance: balance.toString() }));
+}
+
+function largestCredit(credits) {
+  return credits.reduce((best, c) => (c && (best === null || BigInt(c.deltaWei) > BigInt(best.deltaWei)) ? c : best), null);
+}
+
 async function refreshAndPublish() {
   if (isRunning) return;
   isRunning = true;
   try {
     const today = new Date().toISOString().slice(0, 10);
 
-    const [{ perDate, biggestCredit, earliestDate }, txRes] = await Promise.all([
-      fetchBalanceEventsAndBiggestCredit(MIGRATION_WALLET_ADDRESS),
-      fetchJson(`/addresses/${MIGRATION_WALLET_ADDRESS}/transactions`),
-    ]);
-
-    // Start CONFIRMED_LEAD_DAYS before this wallet's own real first event, not a fixed lookback —
-    // see that constant's own comment. Falls back to a short window ending today if the wallet has
-    // literally no balance history at all yet (shouldn't happen for the address this tracks, but
-    // keeps this function well-defined rather than producing an empty/negative range).
-    const startDate = addDays(earliestDate ?? today, -CONFIRMED_LEAD_DAYS);
-
-    const filled = forwardFill(perDate, startDate, today);
-    const series = [];
-    for (let d = startDate; d <= today; d = addDays(d, 1)) {
-      series.push({ date: d, balance: (filled.get(d) ?? 0n).toString() });
+    // One wallet at a time: each walks its whole balance history, and Blockscout rate-limits bursts.
+    const wallets = [];
+    for (const address of MIGRATION_WALLET_ADDRESSES) {
+      const [history, txRes] = await Promise.all([
+        fetchBalanceEventsAndBiggestCredit(address),
+        fetchJson(`/addresses/${address}/transactions`),
+      ]);
+      wallets.push({ ...history, txItems: txRes.items || [] });
     }
 
-    // Every real transaction this wallet has ever sent or received — no minimum-value filter (see
-    // this file's own header comment: for THIS wallet specifically, any activity at all is the
-    // signal being watched for, not just large moves).
-    const transactions = (txRes.items || [])
-      .filter((tx) => tx.value && tx.status !== "error")
-      .slice(0, MAX_TRANSACTIONS_SHOWN)
-      .map((tx) => ({
-        hash: tx.hash,
-        from: tx.from?.hash || null,
-        to: tx.to?.hash || null,
-        value: tx.value,
-        timestamp: tx.timestamp,
-      }));
+    // Start CONFIRMED_LEAD_DAYS before the earliest real first event across the watched wallets, not a
+    // fixed lookback — see that constant's own comment. Falls back to a window ending today if none of
+    // them has any balance history yet.
+    const earliestDates = wallets.map((w) => w.earliestDate).filter(Boolean);
+    const earliest = earliestDates.length ? earliestDates.reduce((a, b) => (b < a ? b : a)) : null;
+    const startDate = addDays(earliest ?? today, -CONFIRMED_LEAD_DAYS);
+
+    const perWalletSeries = wallets.map(({ perDate }) => {
+      const filled = forwardFill(perDate, startDate, today);
+      const out = [];
+      for (let d = startDate; d <= today; d = addDays(d, 1)) out.push({ date: d, balance: (filled.get(d) ?? 0n).toString() });
+      return out;
+    });
+    const series = sumSeries(perWalletSeries);
+    const balance = series.length ? series[series.length - 1].balance : "0";
+
+    // Every real transaction these wallets have sent or received — no minimum-value filter (see this
+    // file's own header comment: for these wallets, any activity at all is the signal being watched for).
+    const transactions = combineTransactions(
+      wallets.map((w) =>
+        w.txItems
+          .filter((tx) => tx.value && tx.status !== "error")
+          .map((tx) => ({
+            hash: tx.hash,
+            from: tx.from?.hash || null,
+            to: tx.to?.hash || null,
+            value: tx.value,
+            timestamp: tx.timestamp,
+          }))
+      )
+    );
 
     await setMigrationWalletCache({
-      balance: (filled.get(today) ?? 0n).toString(),
+      balance,
       series,
-      migrationEvent: biggestCredit,
+      migrationEvent: largestCredit(wallets.map((w) => w.biggestCredit)),
       transactions,
     });
-    console.log(`🔎 Migration wallet tracker updated — balance ${(filled.get(today) ?? 0n).toString()}, ${transactions.length} transaction(s) on record`);
+    console.log(`🔎 Migration wallet tracker updated — combined balance ${balance} across ${wallets.length} wallet(s), ${transactions.length} transaction(s) on record`);
   } catch (err) {
     console.error("⚠️  Migration wallet tracker refresh failed:", err.message);
   } finally {
@@ -177,7 +212,7 @@ export function startMigrationWalletTracker() {
     return;
   }
 
-  console.log(`🔎 Migration wallet tracker started (watching ${MIGRATION_WALLET_ADDRESS}, refreshing every ${POLL_INTERVAL_MS / 1000}s)`);
+  console.log(`🔎 Migration wallet tracker started (watching ${MIGRATION_WALLET_ADDRESSES.length} wallets, refreshing every ${POLL_INTERVAL_MS / 1000}s)`);
   refreshAndPublish();
   setInterval(refreshAndPublish, POLL_INTERVAL_MS);
 }
