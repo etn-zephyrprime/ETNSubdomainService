@@ -8,7 +8,7 @@ import SparklineChart from "./SparklineChart.jsx";
 import { useMigrationWalletHistory } from "../hooks/useMigrationWalletHistory.js";
 import { formatCompact, formatEtnAmount, formatChartDate, shortHash, timeAgo } from "../utils/format.js";
 import { EXPLORER_BASE_URL } from "../config.js";
-import { MIGRATION_WALLET_ADDRESS } from "../utils/migrationWallet.js";
+import { MIGRATION_WALLET_ADDRESSES } from "../utils/migrationWallet.js";
 
 const sectionLabel = { fontFamily: monoFont, fontSize: 11, fontWeight: 700, letterSpacing: 1, textTransform: "uppercase", color: muted };
 const POLL_INTERVAL_MS = 300000; // backend refreshes every 15 min — this just needs to notice a fresh publish reasonably soon after
@@ -21,11 +21,10 @@ function etn(wei) {
   }
 }
 
-// A dedicated watch on one specific wallet (see backend/utils/migrationWalletTracker.js's own
-// header comment for exactly why: a ~2.19B ETN balance appeared on it in a single non-transactional
-// event, confirmed via Blockscout's own coin-balance-history — nothing about it has moved since).
-// Sits on the ETN Bridge tab since that's the context it surfaced in, though this wallet isn't the
-// bridge contract itself — just an address of interest flagged from that same migration activity.
+// A dedicated watch on a fixed set of wallets: balances are combined into one series and their
+// transactions merged into one feed. The first wallet is the one flagged after a ~2.19B ETN balance
+// appeared on it in a single non-transactional event; the rest are suspected team wallets.
+// Sits on the ETN Bridge tab since that's the context it surfaced in.
 export default function MigrationWalletCard() {
   const { getMigrationWalletHistory } = useMigrationWalletHistory();
   const [data, setData] = useState(undefined); // undefined = loading
@@ -60,11 +59,16 @@ export default function MigrationWalletCard() {
       <CornerBrackets color={green} />
       <div style={{ ...sectionLabel, marginBottom: 4 }}>Watched Wallet</div>
       <div style={{ fontSize: 12, color: mutedLight, marginBottom: 14, lineHeight: 1.5 }}>
-        <a href={`${EXPLORER_BASE_URL}/address/${MIGRATION_WALLET_ADDRESS}`} target="_blank" rel="noreferrer" style={{ color: blue, fontFamily: monoFont }}>
-          {shortHash(MIGRATION_WALLET_ADDRESS, 8)}
-        </a>{" "}
-        — flagged after a large ETN balance appeared on it in a single event outside ordinary transaction activity, consistent with a chain
-        migration credit rather than a transfer. Tracked here specifically to notice if/when it ever moves.
+        {MIGRATION_WALLET_ADDRESSES.map((address, i) => (
+          <span key={address}>
+            {i > 0 && ", "}
+            <a href={`${EXPLORER_BASE_URL}/address/${address}`} target="_blank" rel="noreferrer" style={{ color: blue, fontFamily: monoFont }}>
+              {shortHash(address, 8)}
+            </a>
+          </span>
+        ))}{" "}
+        — balances and activity are combined across these wallets. The first was flagged after a large ETN balance appeared on it in a single
+        event outside ordinary transaction activity, consistent with a chain migration credit; the others are suspected team wallets.
       </div>
 
       {data === undefined ? (
