@@ -24,6 +24,21 @@ export async function getTapStats() {
   return { taps: row.taps, burnedWei: row.burned_wei };
 }
 
+/** The menu message last posted by the Tap bot, or null if none is stored (or there is no database). */
+export async function getTapMenu() {
+  const res = await query(`SELECT chat_id, message_id FROM tap_bot_menu WHERE id = 1`);
+  const row = res?.rows[0];
+  return row ? { chatId: String(row.chat_id), messageId: Number(row.message_id) } : null;
+}
+
+export async function setTapMenu({ chatId, messageId }) {
+  await query(
+    `INSERT INTO tap_bot_menu (id, chat_id, message_id, updated_at) VALUES (1, $1, $2, now())
+     ON CONFLICT (id) DO UPDATE SET chat_id = EXCLUDED.chat_id, message_id = EXCLUDED.message_id, updated_at = now()`,
+    [chatId, messageId]
+  );
+}
+
 export async function getLeaderboard(limit = 10) {
   const res = await query(
     `SELECT MAX(COALESCE(username, first_name, user_id::text)) AS name, COUNT(*)::int AS taps

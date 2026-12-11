@@ -12,7 +12,7 @@
 // token that already has a webhook set elsewhere will make getUpdates fail with a 409 conflict.
 import { ethers } from "ethers";
 import QRCode from "qrcode";
-import { recordTap, getTapStats, getLeaderboard } from "../db/tapBotTaps.js";
+import { recordTap, getTapStats, getLeaderboard, getTapMenu, setTapMenu } from "../db/tapBotTaps.js";
 import { buildBurnGif } from "./tapBurnGif.js";
 import { rollHuntDrop, prizeAddress } from "./tapHunt.js";
 import {
@@ -45,11 +45,13 @@ const MENU_KEYBOARD = {
 };
 
 // The menu is the one bot message that is never auto-deleted, so the topic always has a button
-// to tap. Only one menu exists at a time: posting a new one removes the previous one.
+// to tap. Only one menu exists at a time: posting a new one removes the previous one. The anchor
+// is persisted so a restart reuses the existing menu rather than leaving the old one behind.
 let menuAnchor = null;
 let burnGif = null;
 
 async function postMenu(token, chatId) {
+  const previous = menuAnchor ?? (await getTapMenu().catch(() => null));
   const message = await callApi(token, "sendMessage", {
     chat_id: chatId,
     message_thread_id: TAP_TOPIC_ID,
@@ -58,8 +60,8 @@ async function postMenu(token, chatId) {
     disable_web_page_preview: true,
     reply_markup: MENU_KEYBOARD,
   });
-  const previous = menuAnchor;
   menuAnchor = { chatId, messageId: message.message_id };
+  setTapMenu(menuAnchor).catch((err) => console.error("⚠️  Tap bot could not store menu anchor:", err.message));
   if (previous) {
     callApi(token, "deleteMessage", { chat_id: previous.chatId, message_id: previous.messageId }).catch(() => {});
   }
@@ -68,6 +70,7 @@ async function postMenu(token, chatId) {
 
 // Re-posts the menu if it has been deleted. An unchanged edit is a no-op that proves it still exists.
 async function ensureMenu(token) {
+  if (!menuAnchor) menuAnchor = await getTapMenu().catch(() => null);
   if (!menuAnchor) return postMenu(token, TAP_CHAT_ID);
   try {
     await editText(token, menuAnchor.chatId, menuAnchor.messageId, await menuText());
