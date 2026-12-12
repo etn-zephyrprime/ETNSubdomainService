@@ -261,44 +261,49 @@ async function handleTap(ctx, chatId, from) {
 
     trackReceipt(result.tx);
     const name = from?.username ? `@${from.username}` : from?.first_name || "someone";
-    let stats = null;
-    try {
-      await recordTap({
-        txHash: result.hash,
-        chatId,
-        userId: from?.id,
-        username: from?.username,
-        firstName: from?.first_name,
-      });
-      stats = await getTapStats();
-    } catch (err) {
-      console.error("⚠️  Tap bot could not record tap:", err.message);
-    }
-
-    const taps = stats ? `Tap #${stats.taps} by ${escapeHtml(name)}` : `Tapped by ${escapeHtml(name)}`;
     const flair = maybeFlair();
-    const hunt = await rollHuntDrop(from.id).catch((err) => {
-      console.error("⚠️  Tap hunt roll failed:", err.message);
-      return null;
-    });
-    let huntLine = "";
-    if (hunt) {
-      const delivered = await sendDirect(ctx.token, from.id, huntMessage(hunt));
-      huntLine =
-        `\n📜 ${escapeHtml(hunt.sentence)}` +
-        (delivered ? "" : "\n📩 Start a private chat with me to receive your words.");
-    }
-    await setProgress(
-      `🔥 <b>${taps}</b>\n<a href="${EXPLORER_BASE_URL}/tx/${result.hash}">View transaction</a>\n` +
-        `⛽ ${fuelGauge(result.balance)}${flair}${huntLine}`,
-    );
+    const txLink = `<a href="${EXPLORER_BASE_URL}/tx/${result.hash}">View transaction</a>`;
+    const gauge = `⛽ ${fuelGauge(result.balance)}${flair}`;
+    await setProgress(`🔥 <b>Tapped by ${escapeHtml(name)}</b>\n${txLink}\n${gauge}`);
 
-    if (hunt?.won) {
-      await sendText(ctx.token, chatId, "🏁 <b>Someone has collected all 24 words!</b>");
-    }
+    try {
+      let stats = null;
+      try {
+        await recordTap({
+          txHash: result.hash,
+          chatId,
+          userId: from?.id,
+          username: from?.username,
+          firstName: from?.first_name,
+        });
+        stats = await getTapStats();
+      } catch (err) {
+        console.error("⚠️  Tap bot could not record tap:", err.message);
+      }
 
-    if (stats && stats.taps % MILESTONE_EVERY === 0) {
-      await sendText(ctx.token, chatId, `🎉 <b>Milestone!</b> ${stats.taps.toLocaleString()} taps burned so far.`);
+      const taps = stats ? `Tap #${stats.taps} by ${escapeHtml(name)}` : `Tapped by ${escapeHtml(name)}`;
+      const hunt = await rollHuntDrop(from.id).catch((err) => {
+        console.error("⚠️  Tap hunt roll failed:", err.message);
+        return null;
+      });
+      let huntLine = "";
+      if (hunt) {
+        const delivered = await sendDirect(ctx.token, from.id, huntMessage(hunt));
+        huntLine =
+          `\n📜 ${escapeHtml(hunt.sentence)}` +
+          (delivered ? "" : "\n📩 Start a private chat with me to receive your words.");
+      }
+      await setProgress(`🔥 <b>${taps}</b>\n${txLink}\n${gauge}${huntLine}`);
+
+      if (hunt?.won) {
+        await sendText(ctx.token, chatId, "🏁 <b>Someone has collected all 24 words!</b>");
+      }
+
+      if (stats && stats.taps % MILESTONE_EVERY === 0) {
+        await sendText(ctx.token, chatId, `🎉 <b>Milestone!</b> ${stats.taps.toLocaleString()} taps burned so far.`);
+      }
+    } catch (err) {
+      console.error("⚠️  Tap bookkeeping failed:", err.message);
     }
   } catch (err) {
     console.error("⚠️  Tap failed:", err.message);
