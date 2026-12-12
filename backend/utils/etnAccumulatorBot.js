@@ -180,6 +180,8 @@ export function readConfig() {
       bscRpc: process.env.ETN_BOT_BSC_RPC_URL || "",
     },
     arbPaper: process.env.ETN_BOT_CEX_ARB_PAPER !== "false",
+    // "not executed" opportunity alerts (hedge and CEX arb paper records); ETN_BOT_OPPORTUNITY_NOTIFY=false silences them
+    opportunityNotify: process.env.ETN_BOT_OPPORTUNITY_NOTIFY !== "false",
     arbLive: process.env.ETN_BOT_CEX_ARB_LIVE === "true" && process.env.ETN_BOT_MODE === "live" && kucoinConfigured() && htxConfigured(),
     arb: {
       ...ARB_DEFAULTS,
@@ -367,6 +369,7 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
     });
   }
   async function notifyOpportunity(state, text) {
+    if (!cfg.opportunityNotify) return;
     if (!claimEtnBotOpportunityNotification(state)) return;
     await saveWithRetry(state);
     notify(text, { mode: "opportunity" });
