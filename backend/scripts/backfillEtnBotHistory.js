@@ -25,18 +25,28 @@ const EXPLORER = `${process.env.EXPLORER_BASE_URL || "https://blockexplorer.elec
 const WALLET = (process.env.ETN_BOT_WALLET || "0xa48Bc549a329EEd01E491C7CD950857A8ae56E73").toLowerCase();
 const DAY_MS = 86400000;
 const CANDLE_CHUNK_MS = 1000 * HOUR_MS;
+const EXPLORER_PACE_MS = 1100;
 
 // Walks a paginated Blockscout list, newest first. `onItem` returns false to stop (the list only gets older).
+// Paced between pages, and retried with backoff on 429 (Blockscout rate-limits the public API).
 async function explorerList(path, params, onItem) {
   let next = null;
   do {
     const qs = new URLSearchParams({ ...params, ...(next || {}) }).toString();
-    const res = await fetch(`${EXPLORER}${path}?${qs}`, { signal: AbortSignal.timeout(15000) });
-    if (!res.ok) throw new Error(`Blockscout ${path} returned ${res.status}`);
-    const json = await res.json();
+    const json = await explorerGet(`${EXPLORER}${path}?${qs}`);
     for (const item of json.items || []) if (onItem(item) === false) return;
     next = json.next_page_params;
+    if (next) await new Promise((r) => setTimeout(r, EXPLORER_PACE_MS));
   } while (next);
+}
+
+async function explorerGet(url, tries = 6) {
+  for (let attempt = 1; ; attempt++) {
+    const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    if (res.ok) return res.json();
+    if (res.status !== 429 || attempt >= tries) throw new Error(`Blockscout returned ${res.status} for ${url.split("?")[0]}`);
+    await new Promise((r) => setTimeout(r, EXPLORER_PACE_MS * 2 ** attempt));
+  }
 }
 
 async function walletEtnChanges(startMs) {
@@ -122,14 +132,14 @@ async function main() {
   const kcEtn = kc.ETN + (kc.main?.ETN || 0);
   const kcUsdt = kc.USDT + (kc.main?.USDT || 0);
 
-  const [etnWallet, stables, kcEtnLedger, kcUsdtLedger, closes] = await Promise.all([
-    walletEtnChanges(start),
-    walletStableChanges(start),
+  const etnWallet = await walletEtnChanges(start);
+  const stables = await walletStableChanges(start);
+  const [kcEtnLedger, kcUsdtLedger, closes] = await Promise.all([
     getLedgerChanges("ETN", start, now),
     getLedgerChanges("USDT", start, now),
     hourlyCloses(start, now),
   ]);
-  // HTX's history is rate-limited, so its two currencies run one after the other.
+  // HTX and Blockscout are rate-limited, so their calls run one after the other.
   const htxEtn = await getAccountChanges("ETN", start, now);
   const htxUsdt = await getAccountChanges("USDT", start, now);
 
