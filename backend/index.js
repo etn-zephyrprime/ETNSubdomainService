@@ -67,6 +67,7 @@ import { startPnlSnapshotScheduler } from "./utils/pnlSnapshotScheduler.js";
 import { startPriceTopUpScheduler } from "./utils/priceTopUpScheduler.js";
 import { startBlockscoutWatch } from "./utils/blockscoutWatch.js";
 import { startEtnAccumulatorBot } from "./utils/etnAccumulatorBot.js";
+import { startEtnBotHistory } from "./services/etnBotHistory.js";
 import pnlSnapshotRouter from "./utils/pnlSnapshotRouter.js";
 import adminSplitRouter from "./utils/adminSplitRouter.js";
 import appRegistryAdminRouter from "./utils/appRegistryAdminRouter.js";
@@ -223,5 +224,6 @@ app.listen(PORT, () => {
 
   // ETN accumulator bot — off unless ETN_BOT_ENABLED=true; paper-trades unless ETN_BOT_MODE=live.
   safeStart("ETN accumulator bot", startEtnAccumulatorBot);
+  safeStart("ETN bot balance history", startEtnBotHistory);
   safeStart("Argus Bubblemaps worker", startBubblemapWorker);
 });

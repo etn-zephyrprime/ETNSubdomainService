@@ -119,6 +119,7 @@ export async function buildReportFrom(state, cfg = readConfig()) {
   return {
     mode: cfg.mode,
     startedAt: state.startedAt,
+    emaPrice: state.ema,
     updatedAt: state.updatedAt,
     days,
     budgetEtn: s.budgetEtn,
