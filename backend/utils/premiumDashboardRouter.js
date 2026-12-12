@@ -24,6 +24,7 @@ import { hasCoreAccess } from "./premiumAccess.js";
 import { recordCoreTierLastSeen } from "../db/premiumMemberships.js";
 import { getYieldFarmSnapshot } from "../services/yieldFarmSnapshot.js";
 import { getBotReport, botViewers } from "../services/etnBotReport.js";
+import { getHistory } from "../services/etnBotHistory.js";
 import {
   getCoveredWallets,
   getCoolingDownWallets,
@@ -706,6 +707,18 @@ router.get("/premium/etn-bot", async (req, res) => {
   } catch (err) {
     console.error("⚠️  ETN bot report failed:", err.message);
     res.status(502).json({ error: "Couldn't build the bot report right now — try again shortly" });
+  }
+});
+
+router.get("/premium/etn-bot-history", async (req, res) => {
+  const { wallet, signature, timestamp } = req.query;
+  if (!wallet || !ethers.isAddress(wallet) || !botViewers().has(wallet.toLowerCase())) return res.status(404).json({ error: "Not found" });
+  if (!requireAuthAndAccess(req, res, wallet, signature, timestamp)) return;
+  try {
+    res.json(await getHistory());
+  } catch (err) {
+    console.error("⚠️  ETN bot history failed:", err.message);
+    res.status(502).json({ error: "Couldn't load the bot's balance history right now — try again shortly" });
   }
 });
 

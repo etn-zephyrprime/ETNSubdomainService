@@ -44,6 +44,29 @@ export async function getBotState(mode) {
   }
 }
 
+const historyKeyFor = (mode) => `etn-bot-history-${mode}.json`;
+
+/** The balance snapshots for `mode`, oldest first, or [] if never written. Throws on any other failure. */
+export async function getBotHistory(mode) {
+  const r2 = getR2Client();
+  if (!r2) throw new Error("R2 not configured");
+  try {
+    const res = await r2.send(new GetObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: historyKeyFor(mode) }));
+    return JSON.parse(await res.Body.transformToString());
+  } catch (err) {
+    if (err?.$metadata?.httpStatusCode === 404 || err?.name === "NoSuchKey") return [];
+    throw err;
+  }
+}
+
+export async function setBotHistory(mode, rows) {
+  const r2 = getR2Client();
+  if (!r2) throw new Error("R2 not configured");
+  await r2.send(
+    new PutObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: historyKeyFor(mode), Body: JSON.stringify(rows), ContentType: "application/json", CacheControl: "no-store" })
+  );
+}
+
 export async function setBotState(mode, state) {
   const r2 = getR2Client();
   if (!r2) throw new Error("R2 not configured");

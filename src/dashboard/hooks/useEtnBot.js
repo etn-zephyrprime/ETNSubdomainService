@@ -15,5 +15,14 @@ export function useEtnBot() {
     }
     return res.json();
   }, []);
-  return { getEtnBot };
+  const getEtnBotHistory = useCallback(async (wallet, signature, timestamp) => {
+    const params = new URLSearchParams({ wallet, signature, timestamp });
+    const res = await fetch(`${PNL_BACKEND_URL}/api/premium/etn-bot-history?${params}`);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `Request failed (${res.status})`);
+    }
+    return res.json();
+  }, []);
+  return { getEtnBot, getEtnBotHistory };
 }
