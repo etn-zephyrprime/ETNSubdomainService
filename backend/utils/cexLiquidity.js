@@ -1,6 +1,7 @@
 import { allBooks, VENUES } from "../services/cexVenues.js";
 import { getBook as getMexcBook } from "./mexcPublicBook.js";
 import { getBook as getGateBook } from "./gatePublicBook.js";
+import { getBook as getBiconomyBook } from "./biconomyPublicBook.js";
 import { setCexLiquidityCache } from "../state/cexLiquidityState.js";
 
 // Publishes how much ETN is actually for sale on each CEX order book near the market price — the
@@ -19,6 +20,7 @@ let isRunning = false;
 const PUBLIC_BOOK_VENUES = [
   { id: "mexc", name: "MEXC", getBook: getMexcBook },
   { id: "gate", name: "Gate.io", getBook: getGateBook },
+  { id: "biconomy", name: "Biconomy", getBook: getBiconomyBook },
 ];
 
 /**

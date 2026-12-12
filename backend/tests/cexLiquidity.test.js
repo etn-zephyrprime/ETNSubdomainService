@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { summarizeBook } from "../utils/cexLiquidity.js";
 import { parseMexcBook } from "../utils/mexcPublicBook.js";
 import { parseGateBook } from "../utils/gatePublicBook.js";
+import { parseBiconomyBook } from "../utils/biconomyPublicBook.js";
 
 const book = {
   bids: [[0.99, 1000], [0.9, 5000]],
@@ -33,6 +34,13 @@ test("parseMexcBook and parseGateBook turn string levels into numbers", () => {
   const gate = parseGateBook({ update: 1797100698112, bids: [["0.000973", "25741"]], asks: [["0.0009817", "11847"]] });
   assert.deepEqual(gate.asks, [[0.0009817, 11847]]);
   assert.equal(gate.ts, 1797100698112);
+});
+
+test("parseBiconomyBook unwraps the data envelope and rejects an empty book", () => {
+  const b = parseBiconomyBook({ code: 0, data: { bids: [["0.000803", "249078.455"]], asks: [["0.000997", "8007.279"]] } });
+  assert.deepEqual(b.bids, [[0.000803, 249078.455]]);
+  assert.deepEqual(b.asks, [[0.000997, 8007.279]]);
+  assert.throws(() => parseBiconomyBook({ code: 0, data: { bids: [], asks: [] } }));
 });
 
 test("the public book parsers reject an empty or missing book", () => {
