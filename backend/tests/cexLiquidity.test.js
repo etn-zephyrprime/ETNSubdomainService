@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { summarizeBook } from "../utils/cexLiquidity.js";
+import { parseMexcBook } from "../utils/mexcPublicBook.js";
+import { parseGateBook } from "../utils/gatePublicBook.js";
 
 const book = {
   bids: [[0.99, 1000], [0.9, 5000]],
@@ -21,4 +23,19 @@ test("summarizeBook sums only the depth within the band of the mid price", () =>
 test("summarizeBook returns null when either side of the book is empty", () => {
   assert.equal(summarizeBook({ bids: [], asks: [[1, 1]] }, 5), null);
   assert.equal(summarizeBook({ bids: [[1, 1]], asks: [] }, 5), null);
+});
+
+test("parseMexcBook and parseGateBook turn string levels into numbers", () => {
+  const mexc = parseMexcBook({ bids: [["0.000972", "7957.85"]], asks: [["0.000975", "18818.68"]] });
+  assert.deepEqual(mexc.bids, [[0.000972, 7957.85]]);
+  assert.deepEqual(mexc.asks, [[0.000975, 18818.68]]);
+
+  const gate = parseGateBook({ update: 1797100698112, bids: [["0.000973", "25741"]], asks: [["0.0009817", "11847"]] });
+  assert.deepEqual(gate.asks, [[0.0009817, 11847]]);
+  assert.equal(gate.ts, 1797100698112);
+});
+
+test("the public book parsers reject an empty or missing book", () => {
+  assert.throws(() => parseMexcBook({ bids: [], asks: [] }));
+  assert.throws(() => parseGateBook({}));
 });

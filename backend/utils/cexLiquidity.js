@@ -1,4 +1,6 @@
 import { allBooks, VENUES } from "../services/cexVenues.js";
+import { getBook as getMexcBook } from "./mexcPublicBook.js";
+import { getBook as getGateBook } from "./gatePublicBook.js";
 import { setCexLiquidityCache } from "../state/cexLiquidityState.js";
 
 // Publishes how much ETN is actually for sale on each CEX order book near the market price — the
@@ -12,6 +14,12 @@ const CACHE_INTERVAL_MS = process.env.CEX_LIQUIDITY_INTERVAL_MS
 export const BAND_PCT = process.env.CEX_LIQUIDITY_BAND_PCT ? Number(process.env.CEX_LIQUIDITY_BAND_PCT) : 5;
 
 let isRunning = false;
+
+// Venues read for the depth card only — they have no trading client in services/cexVenues.js.
+const PUBLIC_BOOK_VENUES = [
+  { id: "mexc", name: "MEXC", getBook: getMexcBook },
+  { id: "gate", name: "Gate.io", getBook: getGateBook },
+];
 
 /**
  * Sums the ETN resting within ±bandPct of a venue's mid price. `book` is { bids, asks } of
@@ -50,11 +58,24 @@ export async function refreshAndPublish() {
   if (isRunning) return;
   isRunning = true;
   try {
-    const books = await allBooks();
+    const books = {};
+    for (const [key, book] of Object.entries(await allBooks())) {
+      books[key] = { id: key, name: VENUES[key]?.name || key, book };
+    }
+    await Promise.all(
+      PUBLIC_BOOK_VENUES.map(async ({ id, name, getBook }) => {
+        try {
+          books[id] = { id, name, book: await getBook() };
+        } catch {
+          // this venue's book is unavailable this cycle — left out
+        }
+      })
+    );
+
     const venues = [];
-    for (const [key, book] of Object.entries(books)) {
+    for (const { id, name, book } of Object.values(books)) {
       const summary = summarizeBook(book);
-      if (summary) venues.push({ id: key, name: VENUES[key]?.name || key, ...summary });
+      if (summary) venues.push({ id, name, ...summary });
     }
     if (venues.length === 0) {
       console.warn("⚠️  CEX liquidity: no order book available this cycle — keeping previous published data");
