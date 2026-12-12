@@ -19,9 +19,10 @@ const BANNER_HEIGHT = 220;
 // The banner's artwork sits in the middle of the source image; crop out its empty top and bottom.
 const BANNER_CROP = { x: 0, y: 110, width: 1536, height: 540 };
 const BAR = { x: 40, y: HEIGHT - 32, width: WIDTH - 80, height: 14 };
-const FRAMES = 24;
-const FRAME_DELAY_MS = 70;
-const FILL_FRAMES = 17;
+const FRAMES = 60;
+const FRAME_DELAY_MS = 100;
+// 50 frames × 100ms = the bar fills over 5 seconds; the last 10 frames (1s) are the gas burn.
+const FILL_FRAMES = 50;
 const PARTICLES = 90;
 const FLAME_RISE_PX = 70;
 
