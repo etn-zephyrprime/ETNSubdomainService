@@ -14,7 +14,7 @@
 export const ARB_DEFAULTS = {
   minEdgePct: 0.7, // profit after both venues' fees, as % of the dollars traded
   minProfitUsd: 0.25,
-  sizesUsd: [30, 45, 90], // HTX's best ask is thin (~$27 within 1%); at ~0.9% net, $30 clears minProfitUsd
+  sizesUsd: [30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90], // $5 steps: HTX's best ask is thin (~$27 within 1%); the bot takes the most profitable size that clears the thresholds
   maxGapPct: 5, // a bigger gap between venues is treated as bad data, not an opportunity
   maxSpreadPct: 2, // either venue's own bid/ask spread wider than this: don't trade there
   maxBookAgeMs: 5000, // an order book older than this when it's used: don't trade on it
