@@ -167,6 +167,21 @@ export async function getTransfers(currency, type) {
   return (rows || []).map((r) => ({ id: r.id, txHash: r["tx-hash"] ?? r.txHash ?? "", amount: Number(r.amount), fee: Number(r.fee || 0), state: r.state, chain: r.chain }));
 }
 
+/** The spot account's balance changes in a currency over [startMs, endMs], one day at a time: [{ t, d }] with d
+ * signed (positive = income). Throws if a day fills the page, rather than silently dropping older records. */
+export async function getAccountChanges(currency, startMs, endMs) {
+  const id = await spotAccountId();
+  const DAY = 86400000;
+  const out = [];
+  for (let from = startMs; from < endMs; from += DAY) {
+    const to = Math.min(from + DAY, endMs);
+    const rows = (await request("GET", "/v1/account/history", { params: { "account-id": id, currency: currency.toLowerCase(), "start-time": from, "end-time": to, size: 500 } })) || [];
+    if (rows.length >= 500) throw new Error(`HTX account history for ${currency} filled a day's page (500 records) — narrow the window`);
+    for (const r of rows) out.push({ t: Number(r["transact-time"]), d: Number(r["transact-amt"]) });
+  }
+  return out;
+}
+
 /** This account's actual taker fee on ETN/USDT, in %. */
 export async function getTakerFeePct() {
   const rows = await request("GET", "/v2/reference/transact-fee-rate", { params: { symbols: HTX_SYMBOL } });
