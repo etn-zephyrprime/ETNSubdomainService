@@ -43,6 +43,21 @@ async function request(method, path, body = null) {
   return json.data;
 }
 
+/** Every ledger entry of a currency across the Main and Trading accounts in [startAt, endAt] (ms), as
+ * [{ t, d, acct, balance }]: d signed (positive = income), balance the account's balance after the entry.
+ * Both accounts are included, so an inner transfer nets to zero. */
+export async function getLedgerChanges(currency, startAt, endAt) {
+  const out = [];
+  for (let page = 1; ; page++) {
+    const data = await request("GET", `/api/v1/accounts/ledgers?currency=${currency}&startAt=${startAt}&endAt=${endAt}&pageSize=500&currentPage=${page}`);
+    for (const r of data?.items || []) {
+      out.push({ t: Number(r.createdAt), d: (r.direction === "in" ? 1 : -1) * Number(r.amount), acct: r.accountType, balance: Number(r.balance) });
+    }
+    if (!data || page >= data.totalPage) break;
+  }
+  return out;
+}
+
 /** Available balances in the Trading account: { USDT, ETN } (numbers). */
 export async function getTradeBalances() {
   const rows = await request("GET", "/api/v1/accounts?type=trade");
