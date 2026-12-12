@@ -122,15 +122,16 @@ async function main() {
   const kcEtn = kc.ETN + (kc.main?.ETN || 0);
   const kcUsdt = kc.USDT + (kc.main?.USDT || 0);
 
-  const [etnWallet, stables, kcEtnLedger, kcUsdtLedger, htxEtn, htxUsdt, closes] = await Promise.all([
+  const [etnWallet, stables, kcEtnLedger, kcUsdtLedger, closes] = await Promise.all([
     walletEtnChanges(start),
     walletStableChanges(start),
     getLedgerChanges("ETN", start, now),
     getLedgerChanges("USDT", start, now),
-    getAccountChanges("ETN", start, now),
-    getAccountChanges("USDT", start, now),
     hourlyCloses(start, now),
   ]);
+  // HTX's history is rate-limited, so its two currencies run one after the other.
+  const htxEtn = await getAccountChanges("ETN", start, now);
+  const htxUsdt = await getAccountChanges("USDT", start, now);
 
   const mismatches = ledgerMismatches(kcEtnLedger) + ledgerMismatches(kcUsdtLedger);
   const etn = sumSeries(
