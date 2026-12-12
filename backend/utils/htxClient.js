@@ -14,6 +14,7 @@ import crypto from "crypto";
 const HOST = process.env.HTX_API_HOST || "api.huobi.pro";
 const BASE = `https://${HOST}`;
 export const HTX_SYMBOL = "etnusdt";
+const HISTORY_PACE_MS = 1100; // HTX's account-history endpoint is rate-limited; retried with backoff in requestWithRetry
 
 export function htxConfigured() {
   return Boolean(process.env.HTX_API_KEY && process.env.HTX_API_SECRET);
@@ -168,18 +169,31 @@ export async function getTransfers(currency, type) {
 }
 
 /** The spot account's balance changes in a currency over [startMs, endMs], one day at a time: [{ t, d }] with d
- * signed (positive = income). Throws if a day fills the page, rather than silently dropping older records. */
+ * signed (positive = income). Paced and retried on HTX's rate limit. Throws if a day fills the page, rather than
+ * silently dropping older records. */
 export async function getAccountChanges(currency, startMs, endMs) {
   const id = await spotAccountId();
   const DAY = 86400000;
   const out = [];
   for (let from = startMs; from < endMs; from += DAY) {
     const to = Math.min(from + DAY, endMs);
-    const rows = (await request("GET", "/v1/account/history", { params: { "account-id": id, currency: currency.toLowerCase(), "start-time": from, "end-time": to, size: 500 } })) || [];
+    const rows = (await requestWithRetry("GET", "/v1/account/history", { params: { "account-id": id, currency: currency.toLowerCase(), "start-time": from, "end-time": to, size: 500 } })) || [];
     if (rows.length >= 500) throw new Error(`HTX account history for ${currency} filled a day's page (500 records) — narrow the window`);
     for (const r of rows) out.push({ t: Number(r["transact-time"]), d: Number(r["transact-amt"]) });
+    await new Promise((r) => setTimeout(r, HISTORY_PACE_MS));
   }
   return out;
+}
+
+async function requestWithRetry(method, path, opts, tries = 6) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await request(method, path, opts);
+    } catch (err) {
+      if (!/rate-too-many-requests|rate limit/i.test(err.message) || attempt >= tries) throw err;
+      await new Promise((r) => setTimeout(r, HISTORY_PACE_MS * 2 ** attempt));
+    }
+  }
 }
 
 /** This account's actual taker fee on ETN/USDT, in %. */
