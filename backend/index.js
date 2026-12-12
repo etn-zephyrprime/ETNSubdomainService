@@ -32,6 +32,7 @@ import { startTeamWalletDestinations } from "./utils/teamWalletsDestinations.js"
 import { startTeamWalletsCache } from "./utils/teamWalletsCache.js";
 import { startTeamWalletsBalanceHistory } from "./utils/teamWalletsBalanceHistory.js";
 import { startCexBalanceHistory } from "./utils/cexBalanceHistory.js";
+import { startCexLiquidity } from "./utils/cexLiquidity.js";
 import { startMigrationWalletTracker } from "./utils/migrationWalletTracker.js";
 import { startMemoryMonitor } from "./utils/memoryMonitor.js";
 import { startExpiryAlertScheduler } from "./utils/expiryAlertScheduler.js";
@@ -165,6 +166,7 @@ app.listen(PORT, () => {
   startTeamWalletsCache();
   startTeamWalletsBalanceHistory();
   startCexBalanceHistory();
+  startCexLiquidity();
   startMigrationWalletTracker();
   startEtnBridge();
   startHyperlaneBridge();
