@@ -5,6 +5,7 @@ import TokenLogo from "./TokenLogo.jsx";
 import StatCard from "./StatCard.jsx";
 import CornerBrackets from "./CornerBrackets.jsx";
 import SparklineChart from "./SparklineChart.jsx";
+import CexLiquidityCard from "./CexLiquidityCard.jsx";
 import { useCexBalanceHistory } from "../hooks/useCexBalanceHistory.js";
 import { useEtnPrice } from "../../hooks/useEtnPrice.js";
 import { formatEtnBalance, formatEtnAmount, formatUsdPrice, formatChartDate, shortHash, timeAgo } from "../utils/format.js";
@@ -227,6 +228,8 @@ export default function CexBalancesTab({ onSelectAddress }) {
           {updatedAt && <div style={{ fontSize: 11, color: mutedLight, marginTop: 4 }}>Updated {timeAgo(updatedAt)}</div>}
         </StatCard>
       </div>
+
+      <CexLiquidityCard addresses={addresses} etnUsdPrice={etnUsdPrice} />
 
       <div style={{ position: "relative", padding: 16, borderRadius: 4, background: panel2, border: `1px solid ${border}`, marginBottom: 24 }}>
         <CornerBrackets color={green} />

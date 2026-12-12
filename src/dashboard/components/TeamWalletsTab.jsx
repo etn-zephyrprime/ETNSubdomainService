@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { ethers } from "ethers";
-import { green, blue, mutedLight, muted, panel2, border, error as red, monoFont } from "../theme.js";
+import { green, blue, mutedLight, muted, panel2, border, monoFont } from "../theme.js";
 import TokenLogo from "./TokenLogo.jsx";
 import { useTeamWallets } from "../hooks/useTeamWallets.js";
 import { useEtnPrice } from "../../hooks/useEtnPrice.js";
@@ -30,6 +30,14 @@ const MOVEMENT_MAX_AGE_DAYS = 365;
 function balanceOf(wallet) {
   try {
     return BigInt(wallet.balance || "0");
+  } catch {
+    return 0n;
+  }
+}
+
+function valueOf(movement) {
+  try {
+    return BigInt(movement.value || "0");
   } catch {
     return 0n;
   }
@@ -66,53 +74,22 @@ function WalletRow({ wallet, onSelectAddress }) {
   );
 }
 
-// One merged ETN movement — every row involves at least one team wallet by construction (see
-// teamWalletsCache.js), so each side gets its own tag only when THAT side is actually one, letting
-// a team-to-team transfer read differently at a glance from a team-to-outside one.
-//
-// Colour-coded by what it means for the TEAM's total: OUT (team -> outside, red, ETN leaving the team's hands),
-// IN (outside -> team, green) and INTERNAL (team -> team, blue: it only moves ETN between the team's own
-// wallets, so the combined balance doesn't change).
-function movementKind(movement) {
-  if (movement.fromIsTeam && !movement.toIsTeam) return { label: "OUT", sign: "−", color: red, bg: "rgba(255,107,107,0.06)" };
-  if (!movement.fromIsTeam && movement.toIsTeam) return { label: "IN", sign: "+", color: green, bg: "rgba(24,187,26,0.06)" };
-  return { label: "INTERNAL", sign: "", color: blue, bg: "rgba(62,166,255,0.05)" };
-}
-
-// Two plain lines instead of one row trying to fit a direction badge, two addresses, up to two
-// separate "ETN Team" pills, an arrow, an amount and a time all in one flex-wrap — which, with
-// both an "ETN Team" pill AND a colored badge pill AND a tinted+left-bordered row background all
-// competing at once, is what actually made this list look busy (confirmed: the user's own
-// complaint was about this exact section). Direction is conveyed ONCE now (the plain colored
-// label, top-left) instead of three times over (border color + background tint + badge pill) —
-// the tinted background and the bordered badge are both dropped as redundant with it. Top line is
-// pure metadata (direction, time); bottom line is the actual content (who, and how much) — nothing
-// has to wrap into anything else since each line only ever holds two things, space-between.
+// One line per movement: when, from → to, and how much ETN.
 function MovementRow({ movement }) {
-  const kind = movementKind(movement);
   return (
     <a
       className="dash-team-row"
       href={`${EXPLORER_BASE_URL}/tx/${movement.hash}`}
       target="_blank"
       rel="noreferrer"
-      style={{ display: "block", padding: "10px 0", borderBottom: `1px solid ${border}`, textDecoration: "none" }}
+      style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "10px 0", borderBottom: `1px solid ${border}`, textDecoration: "none" }}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 4 }}>
-        <span style={{ fontFamily: monoFont, fontSize: 10, fontWeight: 800, letterSpacing: 0.6, color: kind.color }}>{kind.label}</span>
-        <span style={{ fontSize: 10, color: muted }}>{timeAgo(movement.timestamp)}</span>
+      <div style={{ minWidth: 0, fontSize: 12, color: mutedLight, fontFamily: monoFont, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <span style={{ fontSize: 10, color: muted, marginRight: 8 }}>{timeAgo(movement.timestamp)}</span>
+        {shortHash(movement.from)} → {shortHash(movement.to)}
       </div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, overflow: "hidden" }}>
-          <span style={{ fontSize: 12, color: mutedLight, fontFamily: monoFont, whiteSpace: "nowrap" }}>{shortHash(movement.from)}</span>
-          {movement.fromIsTeam && <TeamWalletTag style={{ fontSize: 8, flexShrink: 0 }} />}
-          <span style={{ fontSize: 12, color: kind.color, flexShrink: 0 }}>→</span>
-          <span style={{ fontSize: 12, color: mutedLight, fontFamily: monoFont, whiteSpace: "nowrap" }}>{shortHash(movement.to)}</span>
-          {movement.toIsTeam && <TeamWalletTag style={{ fontSize: 8, flexShrink: 0 }} />}
-        </div>
-        <div style={{ fontSize: 12, color: kind.color, fontWeight: 700, flexShrink: 0, whiteSpace: "nowrap" }}>
-          <TokenLogo address="NATIVE" label="ETN" size={14} spacing={5} />{kind.sign}{formatEtnBalance(movement.value)} ETN
-        </div>
+      <div style={{ fontSize: 12, color: "#fff", fontWeight: 700, flexShrink: 0, whiteSpace: "nowrap" }}>
+        <TokenLogo address="NATIVE" label="ETN" size={14} spacing={5} />{formatEtnBalance(movement.value)} ETN
       </div>
     </a>
   );
@@ -233,10 +210,17 @@ function TeamWalletsView({ onSelectAddress }) {
   const listedTeamWallets = showAllSmallTeamWallets ? allTeamWallets : allTeamWallets.filter(isBigTeamWallet);
 
   const movementCutoffMs = Date.now() - MOVEMENT_MAX_AGE_DAYS * 86400000;
-  const recentMovements = movements.filter((m) => {
-    const t = Date.parse(m.timestamp);
-    return !Number.isFinite(t) || t >= movementCutoffMs; // an unparseable date isn't evidence it's old
-  });
+  const recentMovements = movements
+    .filter((m) => {
+      const t = Date.parse(m.timestamp);
+      return !Number.isFinite(t) || t >= movementCutoffMs; // an unparseable date isn't evidence it's old
+    })
+    .sort((a, b) => {
+      const timeDiff = (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0);
+      if (timeDiff !== 0) return timeDiff;
+      const diff = valueOf(b) - valueOf(a);
+      return diff > 0n ? 1 : diff < 0n ? -1 : 0;
+    });
 
   return (
     <div>
@@ -333,10 +317,7 @@ function TeamWalletsView({ onSelectAddress }) {
         Recent ETN Team Wallet Movements
       </div>
       <div style={{ fontSize: 11, color: mutedLight, marginBottom: 10 }}>
-        Transfers of 1,000,000 ETN or more from the last 12 months only.{" "}
-        <span style={{ color: red, fontWeight: 700 }}>OUT</span> = leaving the team's wallets,{" "}
-        <span style={{ color: green, fontWeight: 700 }}>IN</span> = arriving,{" "}
-        <span style={{ color: blue, fontWeight: 700 }}>INTERNAL</span> = between team wallets (combined balance unchanged).
+        Transfers of 1,000,000 ETN or more from the last 12 months only, most recent first (largest first within the same time).
       </div>
       <div style={{ position: "relative", padding: "0 14px", background: panel2, border: `1px solid ${border}`, borderRadius: 4 }}>
         <CornerBrackets color={green} />
