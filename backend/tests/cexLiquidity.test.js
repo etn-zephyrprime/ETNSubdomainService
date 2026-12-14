@@ -21,6 +21,12 @@ test("summarizeBook sums only the depth within the band of the mid price", () =>
   assert.equal(s.bookTs, 123);
 });
 
+test("summarizeBook at the tighter sellable band only counts asks within it", () => {
+  // mid = 1.00; ±2% band = 0.98..1.02, so only the 1.01 level (300 ETN) is in
+  const s = summarizeBook(book, 2);
+  assert.equal(s.askEtn, 300);
+});
+
 test("summarizeBook returns null when either side of the book is empty", () => {
   assert.equal(summarizeBook({ bids: [], asks: [[1, 1]] }, 5), null);
   assert.equal(summarizeBook({ bids: [[1, 1]], asks: [] }, 5), null);
