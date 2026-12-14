@@ -60,7 +60,7 @@ export default function DashboardFooter({ isMobile = false }) {
           <img src={PlanetZephyrosLogo} alt="Planet Zephyros" style={{ height: 24, width: "auto", objectFit: "contain" }} />
         )}
         <span>
-          © {new Date().getFullYear()} Planet Zephyros — data via Electroneum Blockscout and chain RPC, ElectroSwap API (token prices, pools, liquidity locks and candles), CoinGecko (ETN price, competitor prices, market caps and supply), public order books from KuCoin, HTX, MEXC, Gate.io, Biconomy, Binance, OKX and Bybit, and Gate.io's ETN supply record
+          © {new Date().getFullYear()} Planet Zephyros — data via Electroneum Blockscout and chain RPC, ElectroSwap API (token prices, pools, liquidity locks and candles), DefiLlama (historical TVL), CoinGecko (ETN price, competitor prices, market caps and supply), public order books from KuCoin, HTX, MEXC, Gate.io, Biconomy, Binance, OKX and Bybit, and Gate.io's ETN supply record
         </span>
       </div>
 
