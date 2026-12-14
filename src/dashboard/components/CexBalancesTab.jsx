@@ -6,6 +6,7 @@ import StatCard from "./StatCard.jsx";
 import CornerBrackets from "./CornerBrackets.jsx";
 import SparklineChart from "./SparklineChart.jsx";
 import CexLiquidityCard from "./CexLiquidityCard.jsx";
+import ChainLiquidityComparison from "./ChainLiquidityComparison.jsx";
 import { useCexBalanceHistory } from "../hooks/useCexBalanceHistory.js";
 import { useEtnPrice } from "../../hooks/useEtnPrice.js";
 import { formatEtnBalance, formatEtnAmount, formatUsdPrice, formatChartDate, shortHash, timeAgo } from "../utils/format.js";
@@ -230,6 +231,7 @@ export default function CexBalancesTab({ onSelectAddress }) {
       </div>
 
       <CexLiquidityCard addresses={addresses} etnUsdPrice={etnUsdPrice} />
+      <ChainLiquidityComparison />
 
       <div style={{ position: "relative", padding: 16, borderRadius: 4, background: panel2, border: `1px solid ${border}`, marginBottom: 24 }}>
         <CornerBrackets color={green} />

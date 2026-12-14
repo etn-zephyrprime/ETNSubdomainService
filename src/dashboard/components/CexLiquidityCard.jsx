@@ -7,6 +7,7 @@ import { useCexLiquidity } from "../hooks/useCexLiquidity.js";
 import { useTeamWallets } from "../hooks/useTeamWallets.js";
 import { useEtnBridge } from "../hooks/useEtnBridge.js";
 import { formatEtnAmount, formatUsdPrice, timeAgo } from "../utils/format.js";
+import { ragOf, gaugePosition } from "../utils/liquidityRating.js";
 
 const POLL_INTERVAL_MS = 60000;
 
@@ -17,26 +18,7 @@ const BRIDGE_PROXY_ADDRESS = "0xB7990022d3F22B6FB3afb626E05289ee3bf0AE62";
 // ETN's total supply, from Gate.io's currency record for ETNM (total_supply 21,000,000,000).
 const ETN_TOTAL_SUPPLY = 21_000_000_000;
 
-// Our own thresholds for the sellable share of total supply. There's no published industry standard
-// for this; the usual exchange depth benchmark is ±2%, and this card's rule is the wider ±5%.
-const RAG_THRESHOLDS = { greenPct: 1, amberPct: 0.1 };
-
-function ragOf(pct) {
-  if (pct == null || !Number.isFinite(pct)) return null;
-  if (pct >= RAG_THRESHOLDS.greenPct) return { label: "GREEN", color: green };
-  if (pct >= RAG_THRESHOLDS.amberPct) return { label: "AMBER", color: orange };
-  return { label: "RED", color: errorColor };
-}
-
 const sectionLabelStyle = { fontFamily: monoFont, fontSize: 11, fontWeight: 700, letterSpacing: 1, textTransform: "uppercase", color: muted, marginBottom: 10 };
-
-// The rating bar runs on a log scale from 0.001% to 10% of supply, so 0.1% and 1% sit at fixed points.
-const GAUGE_MIN_PCT = 0.001;
-const GAUGE_MAX_PCT = 10;
-function gaugePosition(pct) {
-  const x = (Math.log10(Math.max(pct, GAUGE_MIN_PCT)) - Math.log10(GAUGE_MIN_PCT)) / (Math.log10(GAUGE_MAX_PCT) - Math.log10(GAUGE_MIN_PCT));
-  return Math.min(Math.max(x, 0), 1) * 100;
-}
 
 function etnOf(wei) {
   try {
