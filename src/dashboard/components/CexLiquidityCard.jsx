@@ -77,24 +77,28 @@ export default function CexLiquidityCard({ addresses, etnUsdPrice }) {
     const venues = liquidity?.venues || [];
     const forSaleEtn = venues.reduce((sum, v) => sum + v.askEtn, 0);
     const forSaleUsdt = venues.reduce((sum, v) => sum + v.askUsdt, 0);
-    const sellableEtn = venues.length ? Math.min(cexEtn, forSaleEtn) : null;
+    const nearEtn = venues.reduce((sum, v) => sum + v.sellableEtn, 0);
+    const nearUsdt = venues.reduce((sum, v) => sum + v.sellableUsdt, 0);
+    const sellableEtn = venues.length ? Math.min(cexEtn, nearEtn) : null;
     const idleEtn = sellableEtn == null ? null : Math.max(cexEtn - sellableEtn, 0);
     const teamEtn = teamWallets ? teamWallets.reduce((sum, w) => sum + etnOf(w.balance), 0) : null;
     return {
       cexEtn,
       forSaleEtn: venues.length ? forSaleEtn : null,
       forSaleUsdt: venues.length ? forSaleUsdt : null,
-      sellableEtn,
-      sellableUsdt: venues.length ? forSaleUsdt : null,
-      sellablePct: sellableEtn == null ? null : (sellableEtn / ETN_TOTAL_SUPPLY) * 100,
       forSalePct: venues.length ? (forSaleEtn / ETN_TOTAL_SUPPLY) * 100 : null,
+      sellableEtn,
+      sellableUsdt: venues.length ? nearUsdt : null,
+      sellablePct: sellableEtn == null ? null : (sellableEtn / ETN_TOTAL_SUPPLY) * 100,
+      ratingEtn: venues.length ? Math.min(cexEtn, forSaleEtn) : null,
+      ratingPct: venues.length ? (Math.min(cexEtn, forSaleEtn) / ETN_TOTAL_SUPPLY) * 100 : null,
       idleEtn,
       teamEtn,
       coverage: sellableEtn > 0 && teamEtn != null ? teamEtn / sellableEtn : null,
     };
   }, [addresses, liquidity, teamWallets]);
 
-  const rag = ragOf(figures.sellablePct);
+  const rag = ragOf(figures.ratingPct);
   const bandPct = liquidity?.bandPct ?? 5;
   const cur = bridge?.current;
 
@@ -103,9 +107,9 @@ export default function CexLiquidityCard({ addresses, etnUsdPrice }) {
       <CornerBrackets color={green} />
       <div style={sectionLabelStyle}>Liquidity Position</div>
       <div style={{ fontSize: 12, color: mutedLight, marginBottom: 14, lineHeight: 1.5 }}>
-        Sellable now is the ETN offered for sale within ±{bandPct}% of the market price on the order books we read,
-        capped by ETN held on tracked exchange addresses. The rest of an exchange
-        balance is treated as idle deposits.
+        Sellable now (±2%) is the ETN offered for sale within ±2% of the market price on the order books we read,
+        capped by ETN held on tracked exchange addresses. The rating uses the ±{bandPct}% figure on the same basis.
+        The rest of an exchange balance is treated as idle deposits.
       </div>
 
       {rag && liquidity && (
@@ -114,16 +118,16 @@ export default function CexLiquidityCard({ addresses, etnUsdPrice }) {
             <div style={{ fontFamily: monoFont, fontSize: 40, fontWeight: 900, letterSpacing: 2, color: rag.color, lineHeight: 1 }}>{rag.label}</div>
             <div style={{ flex: "1 1 260px" }}>
               <div style={{ fontSize: 15, color: "#fff", fontWeight: 700 }}>
-                {figures.sellablePct.toFixed(3)}% of total supply sellable within ±{bandPct}%
+                {figures.ratingPct.toFixed(3)}% of total supply sellable within ±{bandPct}%
               </div>
               <div style={{ fontSize: 12, color: mutedLight, marginTop: 4 }}>
-                {formatEtnAmount(figures.sellableEtn)} ETN of 21B total supply
+                {formatEtnAmount(figures.ratingEtn)} ETN of 21B total supply
               </div>
             </div>
           </div>
 
           <div style={{ position: "relative", height: 10, borderRadius: 5, marginTop: 16, background: `linear-gradient(to right, ${errorColor} 50%, ${orange} 50% 75%, ${green} 75%)`, opacity: 0.9 }}>
-            <div style={{ position: "absolute", top: -5, left: `${gaugePosition(figures.sellablePct)}%`, width: 4, height: 20, marginLeft: -2, background: "#fff", borderRadius: 2 }} />
+            <div style={{ position: "absolute", top: -5, left: `${gaugePosition(figures.ratingPct)}%`, width: 4, height: 20, marginLeft: -2, background: "#fff", borderRadius: 2 }} />
           </div>
           <div style={{ position: "relative", height: 14, marginTop: 6, fontFamily: monoFont, fontSize: 10, color: muted }}>
             <span style={{ position: "absolute", left: "0%" }}>0.001%</span>
@@ -144,7 +148,7 @@ export default function CexLiquidityCard({ addresses, etnUsdPrice }) {
       ) : (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12, marginBottom: 14 }}>
           <StatCard
-            label={`Sellable Now (±${bandPct}%)`}
+            label="Sellable Now (±2%)"
             value={`${formatEtnAmount(figures.sellableEtn)} ETN`}
             sub={[figures.sellableUsdt != null ? `${formatUsdPrice(figures.sellableUsdt)} on the books` : null, figures.sellablePct != null ? `${figures.sellablePct.toFixed(3)}% of supply` : null].filter(Boolean).join(" · ") || undefined}
           />
@@ -177,7 +181,7 @@ export default function CexLiquidityCard({ addresses, etnUsdPrice }) {
         <div style={{ fontSize: 11, color: mutedLight, marginTop: 10 }}>
           {liquidity.venues.map((v) => (
             <div key={v.id}>
-              {v.name}: {formatEtnAmount(v.askEtn)} ETN for sale within ±{bandPct}% · mid {formatUsdPrice(v.midPrice)}
+              {v.name}: {formatEtnAmount(v.sellableEtn)} ETN within ±{liquidity.sellableBandPct ?? 2}% · {formatEtnAmount(v.askEtn)} ETN within ±{bandPct}% · mid {formatUsdPrice(v.midPrice)}
             </div>
           ))}
           {liquidity.updatedAt && <div style={{ marginTop: 4 }}>Order books updated {timeAgo(liquidity.updatedAt)}</div>}

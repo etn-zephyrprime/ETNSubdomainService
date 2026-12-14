@@ -13,6 +13,8 @@ const CACHE_INTERVAL_MS = process.env.CEX_LIQUIDITY_INTERVAL_MS
   : 5 * 60 * 1000;
 // How far either side of each venue's mid price counts as "near market".
 export const BAND_PCT = process.env.CEX_LIQUIDITY_BAND_PCT ? Number(process.env.CEX_LIQUIDITY_BAND_PCT) : 5;
+// The tighter band the card treats as "sellable now" — the common exchange depth benchmark.
+export const SELLABLE_BAND_PCT = 2;
 
 let isRunning = false;
 
@@ -76,14 +78,16 @@ export async function refreshAndPublish() {
 
     const venues = [];
     for (const { id, name, book } of Object.values(books)) {
-      const summary = summarizeBook(book);
-      if (summary) venues.push({ id, name, ...summary });
+      const summary = summarizeBook(book, BAND_PCT);
+      if (!summary) continue;
+      const sellable = summarizeBook(book, SELLABLE_BAND_PCT);
+      venues.push({ id, name, ...summary, sellableEtn: sellable.askEtn, sellableUsdt: sellable.askUsdt });
     }
     if (venues.length === 0) {
       console.warn("⚠️  CEX liquidity: no order book available this cycle — keeping previous published data");
       return;
     }
-    await setCexLiquidityCache({ venues, bandPct: BAND_PCT });
+    await setCexLiquidityCache({ venues, bandPct: BAND_PCT, sellableBandPct: SELLABLE_BAND_PCT });
   } catch (err) {
     console.error("⚠️  CEX liquidity refresh failed:", err.message);
   } finally {
