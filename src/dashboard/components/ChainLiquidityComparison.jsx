@@ -28,6 +28,18 @@ function RatingBadge({ pct }) {
 
 const pctText = (pct) => (pct != null ? `${pct.toFixed(3)}%` : "—");
 
+// Same breakpoint CexBalancesTab.jsx uses for its own isMobile flag.
+const MOBILE_MAX_WIDTH = 768;
+
+function Stat({ label, value }) {
+  return (
+    <div>
+      <div style={{ fontSize: 10, color: muted, textTransform: "uppercase", letterSpacing: 0.6 }}>{label}</div>
+      <div>{value}</div>
+    </div>
+  );
+}
+
 // ETN beside the competitor tokens, each as for-sale depth within the same band, as a share of total
 // supply, so the rating reads the same way for every token. ETN is read on the same five exchanges.
 export default function ChainLiquidityComparison() {
@@ -37,6 +49,12 @@ export default function ChainLiquidityComparison() {
 
   const [etn, setEtn] = useState(undefined); // undefined = loading, null = unavailable
   const [competitors, setCompetitors] = useState(null);
+  const [isMobile, setIsMobile] = useState(() => window.innerWidth <= MOBILE_MAX_WIDTH);
+  useEffect(() => {
+    const onResize = () => setIsMobile(window.innerWidth <= MOBILE_MAX_WIDTH);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -90,29 +108,52 @@ export default function ChainLiquidityComparison() {
         </div>
       ) : (
         <>
-          <div style={{ display: "grid", gridTemplateColumns: COLUMNS, gap: 8, paddingBottom: 8 }}>
-            <div style={headerStyle}>Token</div>
-            <div style={headerStyle}>Market cap</div>
-            <div style={headerStyle}>Depth ±{bandPct}% (USD)</div>
-            <div style={headerStyle}>% supply, 5 exch.</div>
-            <div style={headerStyle}>% supply, all exch.</div>
-            <div style={headerStyle}>Exchanges (5 / all)</div>
-            <div style={headerStyle}>Rating (5 exch.)</div>
-          </div>
-          {rows.map((r) => (
-            <div key={r.key} style={{ display: "grid", gridTemplateColumns: COLUMNS, gap: 8, alignItems: "center", padding: "10px 0", borderTop: `1px solid ${border}`, fontSize: 12, color: "#fff" }}>
-              <div>
-                <div style={{ fontFamily: monoFont, fontWeight: 800 }}>{r.symbol}</div>
-                <div style={{ fontSize: 10, color: muted }}>{r.name}</div>
+          {isMobile ? (
+            rows.map((r) => (
+              <div key={r.key} style={{ padding: "12px 0", borderTop: `1px solid ${border}`, fontSize: 12, color: "#fff" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                  <div>
+                    <div style={{ fontFamily: monoFont, fontWeight: 800 }}>{r.symbol}</div>
+                    <div style={{ fontSize: 10, color: muted }}>{r.name}</div>
+                  </div>
+                  <RatingBadge pct={r.five.forSalePct} />
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px 12px" }}>
+                  <Stat label="Market cap" value={r.marketCapUsd != null ? formatUsdPrice(r.marketCapUsd) : "—"} />
+                  <Stat label={`Depth ±${bandPct}% (USD)`} value={r.all.forSaleUsdt != null ? formatUsdPrice(r.all.forSaleUsdt) : "—"} />
+                  <Stat label="% supply, 5 exch." value={pctText(r.five.forSalePct)} />
+                  <Stat label="% supply, all exch." value={pctText(r.all.forSalePct)} />
+                  <Stat label="Exchanges (5 / all)" value={`${r.five.venueCount} / ${r.all.venueCount}`} />
+                </div>
               </div>
-              <div>{r.marketCapUsd != null ? formatUsdPrice(r.marketCapUsd) : "—"}</div>
-              <div>{r.all.forSaleUsdt != null ? formatUsdPrice(r.all.forSaleUsdt) : "—"}</div>
-              <div>{pctText(r.five.forSalePct)}</div>
-              <div>{pctText(r.all.forSalePct)}</div>
-              <div>{r.five.venueCount} / {r.all.venueCount}</div>
-              <div><RatingBadge pct={r.five.forSalePct} /></div>
-            </div>
-          ))}
+            ))
+          ) : (
+            <>
+              <div style={{ display: "grid", gridTemplateColumns: COLUMNS, gap: 8, paddingBottom: 8 }}>
+                <div style={headerStyle}>Token</div>
+                <div style={headerStyle}>Market cap</div>
+                <div style={headerStyle}>Depth ±{bandPct}% (USD)</div>
+                <div style={headerStyle}>% supply, 5 exch.</div>
+                <div style={headerStyle}>% supply, all exch.</div>
+                <div style={headerStyle}>Exchanges (5 / all)</div>
+                <div style={headerStyle}>Rating (5 exch.)</div>
+              </div>
+              {rows.map((r) => (
+                <div key={r.key} style={{ display: "grid", gridTemplateColumns: COLUMNS, gap: 8, alignItems: "center", padding: "10px 0", borderTop: `1px solid ${border}`, fontSize: 12, color: "#fff" }}>
+                  <div>
+                    <div style={{ fontFamily: monoFont, fontWeight: 800 }}>{r.symbol}</div>
+                    <div style={{ fontSize: 10, color: muted }}>{r.name}</div>
+                  </div>
+                  <div>{r.marketCapUsd != null ? formatUsdPrice(r.marketCapUsd) : "—"}</div>
+                  <div>{r.all.forSaleUsdt != null ? formatUsdPrice(r.all.forSaleUsdt) : "—"}</div>
+                  <div>{pctText(r.five.forSalePct)}</div>
+                  <div>{pctText(r.all.forSalePct)}</div>
+                  <div>{r.five.venueCount} / {r.all.venueCount}</div>
+                  <div><RatingBadge pct={r.five.forSalePct} /></div>
+                </div>
+              ))}
+            </>
+          )}
         </>
       )}
     </div>
