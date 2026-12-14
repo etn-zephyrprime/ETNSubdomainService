@@ -63,24 +63,63 @@ const VENUE_BOOKS = [
     name: "Biconomy",
     getBook: async (base) => parseBiconomyBook(await fetchJson(`https://api.biconomy.com/api/v3/depth?symbol=${base}_USDT&limit=20`)),
   },
+  {
+    id: "binance",
+    name: "Binance",
+    getBook: async (base) => {
+      const j = await fetchJson(`https://api.binance.com/api/v3/depth?symbol=${base}USDT&limit=20`);
+      if (!j.bids?.length) throw new Error("Binance book unavailable");
+      return { bids: num(j.bids), asks: num(j.asks), ts: Date.now() };
+    },
+  },
+  {
+    id: "okx",
+    name: "OKX",
+    getBook: async (base) => {
+      const j = await fetchJson(`https://www.okx.com/api/v5/market/books?instId=${base}-USDT&sz=20`);
+      const d = j.data?.[0];
+      if (j.code !== "0" || !d?.bids?.length) throw new Error("OKX book unavailable");
+      return { bids: num(d.bids), asks: num(d.asks), ts: Number(d.ts) || Date.now() };
+    },
+  },
+  {
+    id: "bybit",
+    name: "Bybit",
+    getBook: async (base) => {
+      const j = await fetchJson(`https://api.bybit.com/v5/market/orderbook?category=spot&symbol=${base}USDT&limit=50`);
+      if (j.retCode !== 0 || !j.result?.b?.length) throw new Error("Bybit book unavailable");
+      return { bids: num(j.result.b), asks: num(j.result.a), ts: Number(j.result.ts) || Date.now() };
+    },
+  },
 ];
 
+// The five exchanges ETN is read on. Competitors are also rated on these alone, so the rating compares like with like.
+const FIVE_EXCHANGE_IDS = ["kucoin", "htx", "mexc", "gate", "biconomy"];
+
 /**
- * One token's row: `venues` are the per-exchange results ({ id, name, askEtn, askUsdt, midPrice }) that
- * came back this cycle. The for-sale total is summed across them and expressed as a share of total supply.
+ * One token's row. `venues` are the per-exchange results ({ id, name, askEtn, askUsdt, midPrice }) that
+ * came back this cycle. `five` covers only the five exchanges ETN is read on (the like-for-like figures
+ * the rating uses); `all` covers every exchange in VENUE_BOOKS that listed the token this cycle.
  */
 export function buildCompetitorRow({ symbol, name, totalSupply, marketCapUsd }, venues) {
-  const forSaleEtn = venues.reduce((sum, v) => sum + v.askEtn, 0);
-  const forSaleUsdt = venues.reduce((sum, v) => sum + v.askUsdt, 0);
+  const summarize = (list) => {
+    const forSaleEtn = list.reduce((sum, v) => sum + v.askEtn, 0);
+    const forSaleUsdt = list.reduce((sum, v) => sum + v.askUsdt, 0);
+    return {
+      venueCount: list.length,
+      forSaleEtn: list.length ? forSaleEtn : null,
+      forSaleUsdt: list.length ? forSaleUsdt : null,
+      forSalePct: list.length && totalSupply > 0 ? (forSaleEtn / totalSupply) * 100 : null,
+    };
+  };
   return {
     symbol,
     name,
     totalSupply,
     marketCapUsd,
     venues,
-    forSaleEtn: venues.length ? forSaleEtn : null,
-    forSaleUsdt: venues.length ? forSaleUsdt : null,
-    forSalePct: venues.length && totalSupply > 0 ? (forSaleEtn / totalSupply) * 100 : null,
+    five: summarize(venues.filter((v) => FIVE_EXCHANGE_IDS.includes(v.id))),
+    all: summarize(venues),
   };
 }
 
