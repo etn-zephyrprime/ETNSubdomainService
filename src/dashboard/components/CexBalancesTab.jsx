@@ -30,7 +30,7 @@ const selectStyle = {
 // shortly after it happens, same reasoning/cadence as TeamWalletsTab.jsx's own poll.
 const POLL_INTERVAL_MS = 60000;
 
-// Addresses holding less than this are hidden from the list by default (see listedAddresses).
+// Addresses holding less than this are hidden from the list by default (see listedCexGroups).
 const MIN_LISTED_BALANCE_WEI = 1000n * 10n ** 18n; // 1,000 ETN
 
 function balanceOf(entry) {
@@ -93,6 +93,7 @@ export default function CexBalancesTab({ onSelectAddress }) {
   // way to answer "who's actually reducing their ETN" one exchange at a time.
   const [selected, setSelected] = useState("combined");
   const [showSmall, setShowSmall] = useState(false);
+  const [expandedLabels, setExpandedLabels] = useState([]);
   const [isMobile, setIsMobile] = useState(() => window.innerWidth <= MOBILE_MAX_WIDTH);
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth <= MOBILE_MAX_WIDTH);
@@ -200,15 +201,23 @@ export default function CexBalancesTab({ onSelectAddress }) {
 
   const totalBalanceWei = addresses.reduce((sum, a) => sum + balanceOf(a), 0n);
   const totalBalanceUsd = usdFromWei(totalBalanceWei, etnUsdPrice);
-  const sortedAddresses = [...addresses].sort((a, b) => {
-    const diff = balanceOf(b) - balanceOf(a);
-    return diff > 0n ? 1 : diff < 0n ? -1 : 0;
-  });
-  // Addresses holding under MIN_LISTED_BALANCE_WEI (deposit wallets that sweep to the exchange's main
-  // one sit at ~0) are tucked behind a "show more" button — same pattern as the Team Wallets tab. They
-  // still count in the combined total, the chart and the dropdown, which are about history, not now.
-  const smallAddresses = sortedAddresses.filter((a) => balanceOf(a) < MIN_LISTED_BALANCE_WEI);
-  const listedAddresses = showSmall ? sortedAddresses : sortedAddresses.filter((a) => balanceOf(a) >= MIN_LISTED_BALANCE_WEI);
+  // Addresses are shown per CEX: one row per exchange label, totalled across its addresses, with the
+  // individual addresses revealed on expand. An exchange whose total is under MIN_LISTED_BALANCE_WEI sits
+  // behind a "show more" button — same pattern as the Team Wallets tab.
+  const cexGroups = useMemo(
+    () =>
+      groupedAddresses
+        .map(([label, group]) => {
+          const members = [...group].sort((a, b) => (balanceOf(b) > balanceOf(a) ? 1 : balanceOf(b) < balanceOf(a) ? -1 : 0));
+          return { label, members, total: members.reduce((sum, a) => sum + balanceOf(a), 0n) };
+        })
+        .sort((a, b) => (b.total > a.total ? 1 : b.total < a.total ? -1 : 0)),
+    [groupedAddresses]
+  );
+  const smallCexGroups = cexGroups.filter((g) => g.total < MIN_LISTED_BALANCE_WEI);
+  const listedCexGroups = showSmall ? cexGroups : cexGroups.filter((g) => g.total >= MIN_LISTED_BALANCE_WEI);
+  const toggleExpanded = (label) =>
+    setExpandedLabels((prev) => (prev.includes(label) ? prev.filter((l) => l !== label) : [...prev, label]));
 
   return (
     <div>
@@ -287,7 +296,7 @@ export default function CexBalancesTab({ onSelectAddress }) {
         )}
       </div>
 
-      <div style={sectionLabelStyle}>Addresses</div>
+      <div style={sectionLabelStyle}>Addresses by Exchange</div>
       <div style={{ position: "relative", padding: "0 14px 6px", background: panel2, border: `1px solid ${border}`, borderRadius: 4 }}>
         <CornerBrackets color={green} />
         {series === null ? (
@@ -295,50 +304,89 @@ export default function CexBalancesTab({ onSelectAddress }) {
         ) : addresses.length === 0 ? (
           <div style={{ fontSize: 12, color: muted, padding: "14px 0" }}>No CEX addresses recorded yet.</div>
         ) : (
-          listedAddresses.map((a) => (
-            <button
-              key={a.address}
-              className="dash-cex-row"
-              onClick={() => onSelectAddress(a.address)}
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                width: "100%",
-                padding: "10px 0",
-                borderBottom: `1px solid ${border}`,
-                background: "transparent",
-                border: "none",
-                borderRadius: 2,
-                cursor: "pointer",
-                textAlign: "left",
-                gap: 10,
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                <div style={{ fontSize: 12, color: "#fff", fontWeight: 700, fontFamily: monoFont, whiteSpace: "nowrap" }}>{displayLabel(a.label)}</div>
-                <div style={{ fontSize: 10, color: muted, fontFamily: monoFont, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {shortHash(a.address)}
-                </div>
+          listedCexGroups.map((g) => {
+            const open = expandedLabels.includes(g.label);
+            const totalUsd = usdFromWei(g.total.toString(), etnUsdPrice);
+            return (
+              <div key={g.label}>
+                <button
+                  className="dash-cex-row"
+                  onClick={() => toggleExpanded(g.label)}
+                  aria-expanded={open}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    width: "100%",
+                    padding: "10px 0",
+                    borderBottom: `1px solid ${border}`,
+                    background: "transparent",
+                    border: "none",
+                    borderRadius: 2,
+                    cursor: "pointer",
+                    textAlign: "left",
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                    <span style={{ fontSize: 10, color: muted }}>{open ? "▾" : "▸"}</span>
+                    <div style={{ fontSize: 12, color: "#fff", fontWeight: 700, fontFamily: monoFont, whiteSpace: "nowrap" }}>{displayLabel(g.label)}</div>
+                    <div style={{ fontSize: 10, color: muted, fontFamily: monoFont, whiteSpace: "nowrap" }}>
+                      {g.members.length} address{g.members.length === 1 ? "" : "es"}
+                    </div>
+                  </div>
+                  <div style={{ textAlign: "right", flexShrink: 0 }}>
+                    <div style={{ fontSize: 12, color: green, fontWeight: 700 }}>
+                      <TokenLogo address="NATIVE" label="ETN" size={14} spacing={5} />{formatEtnBalance(g.total)} ETN
+                    </div>
+                    {totalUsd != null && <div style={{ fontSize: 10, color: mutedLight }}>{formatUsdPrice(totalUsd)}</div>}
+                  </div>
+                </button>
+                {open &&
+                  g.members.map((a) => (
+                    <button
+                      key={a.address}
+                      className="dash-cex-row"
+                      onClick={() => onSelectAddress(a.address)}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        width: "100%",
+                        padding: "8px 0 8px 22px",
+                        borderBottom: `1px solid ${border}`,
+                        background: "transparent",
+                        border: "none",
+                        borderRadius: 2,
+                        cursor: "pointer",
+                        textAlign: "left",
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ fontSize: 11, color: mutedLight, fontFamily: monoFont, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {shortHash(a.address)}
+                      </div>
+                      <div style={{ textAlign: "right", flexShrink: 0 }}>
+                        <div style={{ fontSize: 11, color: green, fontWeight: 700 }}>
+                          <TokenLogo address="NATIVE" label="ETN" size={12} spacing={4} />{formatEtnBalance(a.balance)} ETN
+                        </div>
+                        {usdFromWei(a.balance, etnUsdPrice) != null && (
+                          <div style={{ fontSize: 10, color: mutedLight }}>{formatUsdPrice(usdFromWei(a.balance, etnUsdPrice))}</div>
+                        )}
+                      </div>
+                    </button>
+                  ))}
               </div>
-              <div style={{ textAlign: "right", flexShrink: 0 }}>
-                <div style={{ fontSize: 12, color: green, fontWeight: 700 }}>
-                  <TokenLogo address="NATIVE" label="ETN" size={14} spacing={5} />{formatEtnBalance(a.balance)} ETN
-                </div>
-                {usdFromWei(a.balance, etnUsdPrice) != null && (
-                  <div style={{ fontSize: 10, color: mutedLight }}>{formatUsdPrice(usdFromWei(a.balance, etnUsdPrice))}</div>
-                )}
-              </div>
-            </button>
-          ))
+            );
+          })
         )}
-        {series !== null && smallAddresses.length > 0 && (
+        {series !== null && smallCexGroups.length > 0 && (
           <div style={{ padding: "10px 0 4px", textAlign: "center" }}>
             <button
               onClick={() => setShowSmall((v) => !v)}
               style={{ background: "transparent", border: `1px solid ${border}`, borderRadius: 6, color: mutedLight, fontFamily: monoFont, textTransform: "uppercase", letterSpacing: 0.6, fontSize: 11, fontWeight: 700, padding: "6px 14px", cursor: "pointer" }}
             >
-              {showSmall ? "Show fewer" : `Show ${smallAddresses.length} more (under 1,000 ETN)`}
+              {showSmall ? "Show fewer" : `Show ${smallCexGroups.length} more (under 1,000 ETN)`}
             </button>
           </div>
         )}
