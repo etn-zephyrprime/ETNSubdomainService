@@ -1,4 +1,5 @@
 import { query, chunkArray } from "./pool.js";
+import { invalidateLedgerCheckpointsForRows } from "../utils/ledgerCheckpointStore.js";
 
 // Raw yield-farm/staking events for a tracked wallet — see migrations/005_defi_activity.sql's own
 // comment for why this exists as its own table (topic-based detection across the whole chain, not
@@ -37,14 +38,28 @@ export async function insertDefiActivity(rows) {
       params
     );
   }
+  invalidateLedgerCheckpointsForRows(rows);
 }
+
+const LEDGER_DEFI_COLUMNS = `id, tx_hash, log_index, contract_address, event_type, farm_id, raw_args, block_number, "timestamp"`;
 
 export async function getAllDefiActivityBefore(trackedWallet, beforeTs) {
   const res = await query(
-    `SELECT id, tx_hash, log_index, contract_address, event_type, farm_id, raw_args, block_number, "timestamp"
+    `SELECT ${LEDGER_DEFI_COLUMNS}
      FROM defi_activity WHERE tracked_wallet = $1 AND "timestamp" < $2
      ORDER BY "timestamp" ASC, log_index ASC`,
     [trackedWallet.toLowerCase(), beforeTs]
+  );
+  return res?.rows || [];
+}
+
+/** Only the rows in [fromTs, beforeTs) — the incremental ledger's tail read (see pnlSnapshotService.js). */
+export async function getDefiActivitySince(trackedWallet, fromTs, beforeTs) {
+  const res = await query(
+    `SELECT ${LEDGER_DEFI_COLUMNS}
+     FROM defi_activity WHERE tracked_wallet = $1 AND "timestamp" >= $2 AND "timestamp" < $3
+     ORDER BY "timestamp" ASC, log_index ASC`,
+    [trackedWallet.toLowerCase(), fromTs, beforeTs]
   );
   return res?.rows || [];
 }

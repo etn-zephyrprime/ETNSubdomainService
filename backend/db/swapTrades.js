@@ -1,4 +1,5 @@
 import { query, chunkArray } from "./pool.js";
+import { invalidateLedgerCheckpointsForRows } from "../utils/ledgerCheckpointStore.js";
 
 // Max rows per INSERT statement — see pool.js's own chunkArray comment (a real production crash
 // in the sibling ingestedTransfers.js table, not a preemptive guess). 500 * COLUMNS.length (12) =
@@ -64,6 +65,7 @@ export async function insertSwapTrades(rows) {
       values
     );
   }
+  invalidateLedgerCheckpointsForRows(rows);
 }
 
 export async function getSwapTradesInRange(trackedWallet, fromTs, toTs) {
@@ -75,13 +77,26 @@ export async function getSwapTradesInRange(trackedWallet, fromTs, toTs) {
   return res?.rows || [];
 }
 
+const LEDGER_SWAP_COLUMNS = `id, tx_hash, log_index, pool_address, token_sold_address, amount_sold, token_bought_address, amount_bought,
+            price_usd_sold_leg, price_usd_bought_leg, block_number, "timestamp"`;
+
 export async function getAllSwapTradesBefore(trackedWallet, beforeTs) {
   const res = await query(
-    `SELECT id, tx_hash, log_index, pool_address, token_sold_address, amount_sold, token_bought_address, amount_bought,
-            price_usd_sold_leg, price_usd_bought_leg, block_number, "timestamp"
+    `SELECT ${LEDGER_SWAP_COLUMNS}
      FROM swap_trades WHERE tracked_wallet = $1 AND "timestamp" < $2
      ORDER BY "timestamp" ASC, log_index ASC`,
     [trackedWallet.toLowerCase(), beforeTs]
+  );
+  return res?.rows || [];
+}
+
+/** Only the rows in [fromTs, beforeTs) — the incremental ledger's tail read (see pnlSnapshotService.js). */
+export async function getSwapTradesSince(trackedWallet, fromTs, beforeTs) {
+  const res = await query(
+    `SELECT ${LEDGER_SWAP_COLUMNS}
+     FROM swap_trades WHERE tracked_wallet = $1 AND "timestamp" >= $2 AND "timestamp" < $3
+     ORDER BY "timestamp" ASC, log_index ASC`,
+    [trackedWallet.toLowerCase(), fromTs, beforeTs]
   );
   return res?.rows || [];
 }

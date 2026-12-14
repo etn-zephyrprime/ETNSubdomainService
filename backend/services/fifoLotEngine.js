@@ -302,6 +302,65 @@ class FifoLedger {
   }
 }
 
+export function createFifoLedger() {
+  return new FifoLedger();
+}
+
+/** Applies one event (shapes documented on replayFifo below) to `ledger`. Shared by replayFifo and
+ * the incremental ledger checkpoints in pnlSnapshotService.js, so both apply events identically. */
+export function applyFifoEvent(ledger, event) {
+  switch (event.kind) {
+    case "in":
+      ledger.acquire(event);
+      break;
+    case "out":
+      ledger.dispose(event);
+      break;
+    case "self_out":
+      ledger.removeForSelfTransfer(event);
+      break;
+    case "self_in":
+      ledger.acquire(event);
+      break;
+    case "lock":
+      ledger.lock(event);
+      break;
+    case "unlock":
+      ledger.unlock(event);
+      break;
+    case "swap":
+      ledger.dispose({
+        tokenAddress: event.soldTokenAddress,
+        txHash: event.txHash,
+        timestamp: event.timestamp,
+        quantity: event.soldQuantity,
+        proceedsUsd: event.soldProceedsUsd,
+      });
+      ledger.acquire({
+        tokenAddress: event.boughtTokenAddress,
+        txHash: event.txHash,
+        timestamp: event.timestamp,
+        quantity: event.boughtQuantity,
+        unitCostUsd: event.boughtUnitCostUsd,
+      });
+      break;
+    default:
+      throw new Error(`applyFifoEvent: unknown event kind "${event.kind}"`);
+  }
+}
+
+/** Independent copy of a ledger's state, so a saved checkpoint is never changed by a later replay.
+ * Lot objects are copied (dispose/lock mutate them in place); Decimal values and realized-event
+ * objects are never mutated after creation, so sharing those is safe. */
+export function cloneFifoLedger(src) {
+  const copy = new FifoLedger();
+  for (const [token, lots] of src.lotsByToken) copy.lotsByToken.set(token, lots.map((l) => ({ ...l })));
+  for (const [token, lots] of src.lockedLotsByToken) copy.lockedLotsByToken.set(token, lots.map((l) => ({ ...l })));
+  copy.realizedEvents = src.realizedEvents.slice();
+  copy.realizedPnlUsdTotal = src.realizedPnlUsdTotal;
+  return copy;
+}
+
 /**
  * Replays a chronologically-sorted list of per-wallet events through a FIFO ledger and returns
  * snapshots at `periodStart` and `periodEnd`. Each event: one of
@@ -340,47 +399,7 @@ export function replayFifo(events, periodStart, periodEnd) {
       opening = ledger.snapshot();
     }
 
-    switch (event.kind) {
-      case "in":
-        ledger.acquire(event);
-        break;
-      case "out":
-        ledger.dispose(event);
-        break;
-      case "self_out":
-        // Caller is responsible for feeding the returned lot breakdown into the destination
-        // wallet's own replay as matching self_in acquire() calls, if it needs multi-wallet
-        // continuity — see pnlStatementGenerator.js.
-        ledger.removeForSelfTransfer(event);
-        break;
-      case "self_in":
-        ledger.acquire(event);
-        break;
-      case "lock":
-        ledger.lock(event);
-        break;
-      case "unlock":
-        ledger.unlock(event);
-        break;
-      case "swap":
-        ledger.dispose({
-          tokenAddress: event.soldTokenAddress,
-          txHash: event.txHash,
-          timestamp: event.timestamp,
-          quantity: event.soldQuantity,
-          proceedsUsd: event.soldProceedsUsd,
-        });
-        ledger.acquire({
-          tokenAddress: event.boughtTokenAddress,
-          txHash: event.txHash,
-          timestamp: event.timestamp,
-          quantity: event.boughtQuantity,
-          unitCostUsd: event.boughtUnitCostUsd,
-        });
-        break;
-      default:
-        throw new Error(`replayFifo: unknown event kind "${event.kind}"`);
-    }
+    applyFifoEvent(ledger, event);
   }
 
   if (opening === null) opening = ledger.snapshot(); // no events at/after periodStart — inventory unchanged through the period

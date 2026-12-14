@@ -1,5 +1,6 @@
 import { query, chunkArray } from "./pool.js";
 import { registerCache } from "../utils/boundedMap.js";
+import { invalidateLedgerCheckpointsForRows } from "../utils/ledgerCheckpointStore.js";
 
 // Max rows per INSERT statement — see pool.js's own chunkArray comment for why this exists at
 // all (a real production crash, not a preemptive guess) and why 500 is comfortably safe here:
@@ -104,6 +105,7 @@ export async function insertTransfers(rows) {
   // undermined by this memo quietly still serving the PRE-ingestion read underneath them.
   const affectedWallets = new Set(rows.map((r) => r.trackedWallet.toLowerCase()));
   for (const wallet of affectedWallets) transfersMemo.delete(wallet);
+  invalidateLedgerCheckpointsForRows(rows);
 }
 
 /** Every transfer of ONE specific fungible token for `trackedWallet`, oldest first — narrow
@@ -182,6 +184,9 @@ function rememberTransfers(trackedWallet, beforeTsMs, rows) {
   while (transfersMemo.size > MEMO_MAX_ENTRIES) transfersMemo.delete(transfersMemo.keys().next().value);
 }
 
+const LEDGER_TRANSFER_COLUMNS = `id, tx_hash, log_index, direction, counterparty_address, is_self_transfer, is_cex, asset_type, token_address, token_id,
+            amount_raw, amount_decimal, price_usd_at_time, usd_value, gas_fee_wei, block_number, "timestamp"`;
+
 export async function getAllTransfersBefore(trackedWallet, beforeTs) {
   const wallet = trackedWallet.toLowerCase();
   const beforeTsMs = new Date(beforeTs).getTime();
@@ -192,8 +197,7 @@ export async function getAllTransfersBefore(trackedWallet, beforeTs) {
   }
 
   const res = await query(
-    `SELECT id, tx_hash, log_index, direction, counterparty_address, is_self_transfer, is_cex, asset_type, token_address, token_id,
-            amount_raw, amount_decimal, price_usd_at_time, usd_value, gas_fee_wei, block_number, "timestamp"
+    `SELECT ${LEDGER_TRANSFER_COLUMNS}
      FROM ingested_transfers WHERE tracked_wallet = $1 AND "timestamp" < $2
      ORDER BY "timestamp" ASC, log_index ASC`,
     [wallet, beforeTs]
@@ -201,6 +205,17 @@ export async function getAllTransfersBefore(trackedWallet, beforeTs) {
   const rows = res?.rows || [];
   rememberTransfers(wallet, beforeTsMs, rows);
   return rows;
+}
+
+/** Only the rows in [fromTs, beforeTs) — the incremental ledger's tail read (see pnlSnapshotService.js). */
+export async function getTransfersSince(trackedWallet, fromTs, beforeTs) {
+  const res = await query(
+    `SELECT ${LEDGER_TRANSFER_COLUMNS}
+     FROM ingested_transfers WHERE tracked_wallet = $1 AND "timestamp" >= $2 AND "timestamp" < $3
+     ORDER BY "timestamp" ASC, log_index ASC`,
+    [trackedWallet.toLowerCase(), fromTs, beforeTs]
+  );
+  return res?.rows || [];
 }
 
 /** Rows left with no price — either a deliberately-deferred non-priority asset (see

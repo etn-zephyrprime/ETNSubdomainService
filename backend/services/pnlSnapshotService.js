@@ -20,15 +20,17 @@
 // figures older than their own last real ingestion. Distinct from pnlSnapshotScheduler.js's daily
 // pnl_snapshots rows, which are a SEPARATE, deliberately lightweight rollup purely for the chart.
 import Decimal from "decimal.js";
-import { getAllTransfersBefore } from "../db/ingestedTransfers.js";
-import { getAllSwapTradesBefore } from "../db/swapTrades.js";
-import { getAllDefiActivityBefore } from "../db/defiActivity.js";
+import { ethers } from "ethers";
+import { getAllTransfersBefore, getTransfersSince } from "../db/ingestedTransfers.js";
+import { getAllSwapTradesBefore, getSwapTradesSince } from "../db/swapTrades.js";
+import { getAllDefiActivityBefore, getDefiActivitySince } from "../db/defiActivity.js";
 import { getIngestionState } from "../db/walletIngestionState.js";
 import { upsertPnlSnapshot, getExistingSnapshotDates } from "../db/pnlSnapshots.js";
 import { getPersistedPnlSnapshot, upsertPersistedPnlSnapshot } from "../db/pnlSnapshotCache.js";
 import { ingestWalletHistory, backfillDeferredPrices, POSITION_MANAGER_ADDRESS } from "./pnlIngestion.js";
-import { replayFifo, replayFifoCheckpoints } from "./fifoLotEngine.js";
-import { replayPooled } from "./pooledCostEngine.js";
+import { replayFifo, replayFifoCheckpoints, createFifoLedger, applyFifoEvent, cloneFifoLedger } from "./fifoLotEngine.js";
+import { getLedgerCheckpoint, saveLedgerCheckpoint, CHECKPOINT_LAG_MS } from "../utils/ledgerCheckpointStore.js";
+import { replayPooled, createPooledLedger, applyPooledEvent, clonePooledLedger } from "./pooledCostEngine.js";
 import { getBatchPricesUsd } from "../utils/tokenChartRouter.js";
 import { getEtnPriceCache } from "../state/etnPriceState.js";
 import { computeLivePositionValuation, addLockedPositionsToValuation } from "./pnlPositionValuation.js";
@@ -109,15 +111,16 @@ export function buildEventsForWallet(...args) {
   return runHeavy("buildEventsForWallet", () => buildEventsForWalletUnlimited(...args));
 }
 
-async function buildEventsForWalletUnlimited(trackedWallet, selfOwnedAddresses, priorityAssets, asOf) {
-  const [transfers, swaps, defiActivity] = await Promise.all([
-    getAllTransfersBefore(trackedWallet, asOf),
-    getAllSwapTradesBefore(trackedWallet, asOf),
-    getAllDefiActivityBefore(trackedWallet, asOf),
-  ]);
+async function buildEventsForWalletUnlimited(trackedWallet, selfOwnedAddresses, priorityAssets, asOf, fromTs = null) {
+  const since = fromTs == null ? null : new Date(fromTs);
+  const [transfers, swaps, defiActivity] = await Promise.all(
+    since == null
+      ? [getAllTransfersBefore(trackedWallet, asOf), getAllSwapTradesBefore(trackedWallet, asOf), getAllDefiActivityBefore(trackedWallet, asOf)]
+      : [getTransfersSince(trackedWallet, since, asOf), getSwapTradesSince(trackedWallet, since, asOf), getDefiActivitySince(trackedWallet, since, asOf)]
+  );
 
   const { events: nftEvents, consumedRowIds: nftConsumedRowIds } = buildNftEvents(transfers);
-  const { events: defiEvents, unresolvedCount } = await buildDefiFarmEvents(defiActivity, priorityAssets);
+  const { events: defiEvents, unresolvedCount, earliestUnpricedMs: defiUnpricedMs } = await buildDefiFarmEvents(defiActivity, priorityAssets);
   const events = assembleLedgerEvents({ transfers, swaps, nftEvents, nftConsumedRowIds, defiEvents, defiActivity });
 
   // defiActivity is returned too (not just folded into events) so a caller that also needs the RAW
@@ -133,7 +136,28 @@ async function buildEventsForWalletUnlimited(trackedWallet, selfOwnedAddresses, 
   // in pnlSnapshotScheduler.js's own backfill pair.
   // `incomplete`: some DeFi rows couldn't be resolved (their farm lock/unlock events are missing),
   // so the ledger built from this is wrong until a retry succeeds — never cache it.
-  return { events, transfers, defiActivity, incomplete: unresolvedCount > 0, unresolvedCount };
+  return {
+    events,
+    transfers,
+    defiActivity,
+    incomplete: unresolvedCount > 0,
+    unresolvedCount,
+    earliestUnpricedMs: earliestMs([
+      ...transfers.filter((t) => (t.asset_type === "native" || t.asset_type === "erc20") && t.price_usd_at_time == null).map((t) => t.timestamp),
+      ...swaps.filter((s) => s.price_usd_sold_leg == null || s.price_usd_bought_leg == null).map((s) => s.timestamp),
+      ...(defiUnpricedMs == null ? [] : [defiUnpricedMs]),
+    ]),
+  };
+}
+
+/** Earliest of a list of timestamps (Date | string | number ms), as ms — or null for an empty list. */
+function earliestMs(timestamps) {
+  let min = null;
+  for (const ts of timestamps) {
+    const ms = typeof ts === "number" ? ts : new Date(ts).getTime();
+    if (min == null || ms < min) min = ms;
+  }
+  return min;
 }
 
 // ---- Shared ledger-state cache ------------------------------------------------------------------
@@ -170,7 +194,8 @@ const inFlightLedgerBuilds = new Map(); // `${key}|${updatedAtMs}` -> Promise
 /**
  * `{ closing, gasTotalUsd, asOf }` for one wallet — closing = { lots, lockedLots, realizedEvents }.
  * Call AFTER ingestion has run (every existing caller already does). Cache hit -> no database read at
- * all beyond the single ingestion-state row; miss -> the full history read + replay once, then cached.
+ * all beyond the single ingestion-state row; miss -> replay from the wallet's ledger checkpoint (see
+ * utils/ledgerCheckpointStore.js) over only the rows since its cutoff, or the full history if there's none.
  * Never cached for a cold-start wallet or a priority-scoped run (`priorityAssets`): that result is a
  * deliberately partial view (see computeLivePnlSnapshot's SAFETY BOUNDARY comment).
  */
@@ -225,18 +250,56 @@ function buildLedger(...args) {
 }
 
 async function buildLedgerUnlimited(trackedWallet, selfOwnedAddresses, priorityAssets, now, cacheable, key, updatedAtMs) {
-  const { events, transfers, incomplete, unresolvedCount } = await buildEventsForWallet(trackedWallet, selfOwnedAddresses, priorityAssets, now);
+  const nowMs = now.getTime();
+  // Checkpoints only for a complete, non-priority build (the same gate as the ledger cache): a priority-
+  // scoped or cold-start result is partial, so it must neither read nor write one.
+  const useCheckpoint = cacheable && !priorityAssets;
+  const checkpoint = useCheckpoint ? getLedgerCheckpoint(trackedWallet, nowMs) : null;
+  const { events, transfers, incomplete, unresolvedCount, earliestUnpricedMs } = await buildEventsForWallet(
+    trackedWallet,
+    selfOwnedAddresses,
+    priorityAssets,
+    now,
+    checkpoint?.cutoffMs ?? null
+  );
   if (incomplete) {
     console.warn(`⚠️  Ledger for ${trackedWallet}: ${unresolvedCount} DeFi event(s) couldn't be resolved (RPC?) — result used for this request but NOT cached, so the next one retries.`);
     cacheable = false;
   }
   // Both cost models replay the SAME event list (one ingest, one history read) — the pooled replay is
   // in-memory work only, so offering the toggle doesn't add Supabase reads.
-  const { closing: fifoClosing } = replayFifo(events, now, now);
-  const { closing: pooledClosing } = replayPooled(events, now, now);
-  const gas = await computeGasFeesUsd(transfers); // whole history — these views have no period to scope it to
+  const ledgers = checkpoint
+    ? { fifo: cloneFifoLedger(checkpoint.ledgers.fifo), pooled: clonePooledLedger(checkpoint.ledgers.pooled) }
+    : { fifo: createFifoLedger(), pooled: createPooledLedger() };
+  const priorGas = checkpoint ? checkpoint.gas : { wei: 0n, usd: new Decimal(0) };
+  const tailGas = await computeGasFeesUsd(transfers); // only the rows after the checkpoint (the whole history when there isn't one)
+  const gas = { totalGasUsd: priorGas.usd.plus(tailGas.totalGasUsd), totalGasEtn: ethers.formatEther(priorGas.wei + tailGas.totalGasWei) };
+  const applyEvent = (event) => {
+    applyFifoEvent(ledgers.fifo, event);
+    applyPooledEvent(ledgers.pooled, event);
+  };
+
+  // Next checkpoint's cutoff: CHECKPOINT_LAG_MS behind `now`, and never past a row whose price is still
+  // null (backfilled later, so it would change the replay). An incomplete build saves nothing.
+  let pendingCheckpoint = null;
+  let i = 0;
+  if (useCheckpoint && !incomplete) {
+    const cutoffMs = Math.min(nowMs - CHECKPOINT_LAG_MS, ...[earliestUnpricedMs, tailGas.earliestUnpricedGasMs].filter((v) => v != null));
+    if (!checkpoint || cutoffMs > checkpoint.cutoffMs) {
+      for (; i < events.length && new Date(events[i].timestamp).getTime() < cutoffMs; i++) applyEvent(events[i]);
+      const preGas = await computeGasFeesUsd(transfers.filter((t) => new Date(t.timestamp).getTime() < cutoffMs));
+      pendingCheckpoint = {
+        cutoffMs,
+        ledgers: { fifo: cloneFifoLedger(ledgers.fifo), pooled: clonePooledLedger(ledgers.pooled) },
+        gas: { wei: priorGas.wei + preGas.totalGasWei, usd: priorGas.usd.plus(preGas.totalGasUsd) },
+      };
+    }
+  }
+  for (; i < events.length; i++) applyEvent(events[i]);
+  if (pendingCheckpoint) saveLedgerCheckpoint(trackedWallet, pendingCheckpoint);
+
   const compactOf = (closing) => ({ lots: closing.lots, lockedLots: closing.lockedLots || [], realizedEvents: closing.realizedEvents });
-  const closingByModel = { fifo: compactOf(fifoClosing), pooled: compactOf(pooledClosing) };
+  const closingByModel = { fifo: compactOf(ledgers.fifo.snapshot()), pooled: compactOf(ledgers.pooled.snapshot()) };
 
   // gas.totalGasEtn is the RAW ETN actually spent (gasFeeWei summed, no price conversion at all —
   // gas is paid in ETN directly, so this is exact, not an ETN-equivalent derived from a USD figure)
