@@ -159,7 +159,10 @@ export async function getTransfersInRange(trackedWallet, fromTs, toTs) {
 //
 // insertTransfers above clears a wallet's entry the moment new rows land for it, so this can never
 // serve pre-ingestion data to a caller that specifically woke up BECAUSE ingestion advanced.
-const MEMO_TTL_MS = 20000;
+// 2 minutes: the three ledger/NFT/token-history caches rebuild on their own schedules, so a longer window
+// lets one full-history read serve all of them. insertTransfers and setTransferPrice clear the entry on
+// any real change, so this never serves stale rows for a wallet that's been written to.
+const MEMO_TTL_MS = 120000;
 const MEMO_MAX_ENTRIES = 12; // small — each entry holds a wallet's FULL raw transfer history, not a compact summary
 const transfersMemo = registerCache("transfersMemo", new Map()); // trackedWallet (lowercase) -> { rows, beforeTsMs, fetchedAtMs }
 
@@ -218,7 +221,12 @@ export async function getUnpricedTransfers(trackedWallet) {
 /** Fills in a previously-null price for one row, in place — never re-walks Blockscout, this only
  * updates the two price columns on a row that already exists. */
 export async function setTransferPrice(id, priceUsd, usdValue) {
-  await query(`UPDATE ingested_transfers SET price_usd_at_time = $2, usd_value = $3 WHERE id = $1`, [id, priceUsd, usdValue]);
+  const res = await query(
+    `UPDATE ingested_transfers SET price_usd_at_time = $2, usd_value = $3 WHERE id = $1 RETURNING tracked_wallet`,
+    [id, priceUsd, usdValue]
+  );
+  const wallet = res?.rows?.[0]?.tracked_wallet;
+  if (wallet) transfersMemo.delete(wallet.toLowerCase());
 }
 
 /** Net quantity of token0/token1 still genuinely "deposited" in a directly-held V2 LP position —
