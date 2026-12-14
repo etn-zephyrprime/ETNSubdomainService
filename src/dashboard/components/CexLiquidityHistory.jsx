@@ -1,7 +1,6 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { green, orange, error as errorColor, mutedLight, muted, panel2, border, monoFont } from "../theme.js";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { green, orange, error as errorColor, mutedLight, muted, panel, panel2, border, monoFont } from "../theme.js";
 import CornerBrackets from "./CornerBrackets.jsx";
-import SparklineChart from "./SparklineChart.jsx";
 import { useCexLiquidityHistory } from "../hooks/useCexLiquidityHistory.js";
 import { formatEtnAmount } from "../utils/format.js";
 import { ragOf } from "../utils/liquidityRating.js";
@@ -46,6 +45,127 @@ function RagStrip({ series }) {
   );
 }
 
+const CHART_HEIGHT = 220;
+const CHART_WIDTH = 1000;
+const AXIS_GUTTER = 70;
+
+function axisOf(values) {
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const range = max - min || 1;
+  return { min, max, toY: (v) => CHART_HEIGHT - ((v - min) / range) * CHART_HEIGHT };
+}
+
+// Sellable Now on the left axis and For Sale on the right, each scaled to its own range. Axis labels sit
+// in HTML beside the SVG, as in SparklineChart.jsx, so they don't stretch with the non-uniform scaling.
+// The RAG strip sits under the chart, inset by the same gutters so each hour lines up with its point.
+function DualAxisChart({ series }) {
+  const svgRef = useRef(null);
+  const [hoverIndex, setHoverIndex] = useState(null);
+
+  if (series.length < 2) {
+    return (
+      <div style={{ height: CHART_HEIGHT, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, color: muted }}>
+        Not enough data
+      </div>
+    );
+  }
+
+  const left = axisOf(series.map((s) => s.sellable));
+  const right = axisOf(series.map((s) => s.forSale));
+  const stepX = CHART_WIDTH / (series.length - 1);
+  const linePoints = (key, axis) => series.map((s, i) => `${i * stepX},${axis.toY(s[key])}`).join(" ");
+
+  const updateHover = (clientX) => {
+    const rect = svgRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const fraction = (clientX - rect.left) / rect.width;
+    setHoverIndex(Math.max(0, Math.min(series.length - 1, Math.round(fraction * (series.length - 1)))));
+  };
+
+  const hover = hoverIndex != null ? series[hoverIndex] : null;
+  const hoverX = hoverIndex != null ? hoverIndex * stepX : null;
+  const tooltipLeftSide = hoverX != null && hoverX > CHART_WIDTH / 2;
+  const mid = series[Math.floor((series.length - 1) / 2)];
+  const last = series[series.length - 1];
+
+  return (
+    <div>
+      <div style={{ display: "flex" }}>
+        <div style={{ width: AXIS_GUTTER, flexShrink: 0, height: CHART_HEIGHT, display: "flex", flexDirection: "column", justifyContent: "space-between", textAlign: "right", paddingRight: 8, fontSize: 10, color: green, fontFamily: monoFont }}>
+          <div>{formatEtnAmount(left.max)}</div>
+          <div>{formatEtnAmount(left.min)}</div>
+        </div>
+
+        <div style={{ flex: 1, minWidth: 0, position: "relative" }}>
+          <svg
+            ref={svgRef}
+            viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
+            width="100%"
+            height={CHART_HEIGHT}
+            preserveAspectRatio="none"
+            onMouseMove={(e) => updateHover(e.clientX)}
+            onMouseLeave={() => setHoverIndex(null)}
+            style={{ cursor: "crosshair", display: "block" }}
+          >
+            <line x1={0} y1={CHART_HEIGHT / 2} x2={CHART_WIDTH} y2={CHART_HEIGHT / 2} stroke={border} strokeWidth={0.5} strokeDasharray="2,2" vectorEffect="non-scaling-stroke" />
+            <polyline points={linePoints("sellable", left)} fill="none" stroke={green} strokeWidth={2} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+            <polyline points={linePoints("forSale", right)} fill="none" stroke={orange} strokeWidth={2} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+            {hoverX != null && (
+              <line x1={hoverX} y1={0} x2={hoverX} y2={CHART_HEIGHT} stroke={mutedLight} strokeWidth={1} strokeDasharray="3,3" vectorEffect="non-scaling-stroke" />
+            )}
+          </svg>
+
+          {hover && (
+            <div
+              style={{
+                position: "absolute",
+                top: 8,
+                left: `${(hoverX / CHART_WIDTH) * 100}%`,
+                transform: tooltipLeftSide ? "translateX(-100%)" : "none",
+                marginLeft: tooltipLeftSide ? -8 : 8,
+                background: panel,
+                border: `1px solid ${border}`,
+                borderRadius: 6,
+                padding: "6px 10px",
+                fontSize: 11,
+                whiteSpace: "nowrap",
+                pointerEvents: "none",
+                boxShadow: "0 4px 12px rgba(0,0,0,0.5)",
+                zIndex: 1,
+              }}
+            >
+              <div style={{ color: mutedLight, marginBottom: 2 }}>{formatHour(hover.time)}</div>
+              <div style={{ color: green }}>Sellable Now {formatEtnAmount(hover.sellable)} ETN</div>
+              <div style={{ color: orange }}>For Sale {formatEtnAmount(hover.forSale)} ETN</div>
+              {hover.rag && (
+                <div style={{ color: hover.rag.color, fontWeight: 800 }}>
+                  RAG {hover.rag.label} ({hover.ratingPct.toFixed(3)}%)
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div style={{ width: AXIS_GUTTER, flexShrink: 0, height: CHART_HEIGHT, display: "flex", flexDirection: "column", justifyContent: "space-between", textAlign: "left", paddingLeft: 8, fontSize: 10, color: orange, fontFamily: monoFont }}>
+          <div>{formatEtnAmount(right.max)}</div>
+          <div>{formatEtnAmount(right.min)}</div>
+        </div>
+      </div>
+
+      <div style={{ display: "flex", justifyContent: "space-between", margin: `4px ${AXIS_GUTTER}px 0`, fontSize: 10, color: muted }}>
+        <span>{formatHour(series[0].time)}</span>
+        <span>{formatHour(mid.time)}</span>
+        <span>{formatHour(last.time)}</span>
+      </div>
+
+      <div style={{ margin: `8px ${AXIS_GUTTER}px 0` }}>
+        <RagStrip series={series} />
+      </div>
+    </div>
+  );
+}
+
 // Hourly history of the liquidity card's figures over a rolling 12 months. Recorded from the first hour
 // the publisher ran with this code, so it starts there rather than backfilling exchange history.
 export default function CexLiquidityHistory() {
@@ -82,34 +202,19 @@ export default function CexLiquidityHistory() {
           </div>
 
           <div style={{ marginBottom: 18 }}>
-            <div style={{ fontSize: 12, color: "#fff", fontWeight: 700, marginBottom: 6 }}>Sellable Now (±2%)</div>
-            <SparklineChart
-              data={series.map((s) => ({ label: s.time, value: s.sellable }))}
-              height={120}
-              formatValue={(v) => `${formatEtnAmount(v)} ETN`}
-              formatLabel={formatHour}
-            />
+            <div style={{ fontSize: 12, color: "#fff", fontWeight: 700, marginBottom: 6 }}>
+              <span style={{ color: green }}>Sellable Now (±2%)</span> on the left axis ·{" "}
+              <span style={{ color: orange }}>For Sale (±5%)</span> on the right
+              {latest?.rag && (
+                <span style={{ marginLeft: 8, color: latest.rag.color, fontFamily: monoFont, fontWeight: 800 }}>
+                  RAG now {latest.rag.label}
+                </span>
+              )}
+            </div>
+            <DualAxisChart series={series} />
           </div>
 
-          <div style={{ marginBottom: 18 }}>
-            <div style={{ fontSize: 12, color: "#fff", fontWeight: 700, marginBottom: 6 }}>For Sale (±5%)</div>
-            <SparklineChart
-              data={series.map((s) => ({ label: s.time, value: s.forSale }))}
-              height={120}
-              formatValue={(v) => `${formatEtnAmount(v)} ETN`}
-              formatLabel={formatHour}
-            />
-          </div>
 
-          <div style={{ fontSize: 12, color: "#fff", fontWeight: 700, marginBottom: 6 }}>
-            RAG rating, hourly
-            {latest?.rag && (
-              <span style={{ marginLeft: 8, color: latest.rag.color, fontFamily: monoFont, fontWeight: 800 }}>
-                now {latest.rag.label}
-              </span>
-            )}
-          </div>
-          <RagStrip series={series} />
           <div style={{ display: "flex", gap: 12, marginTop: 6, fontSize: 10, color: muted, fontFamily: monoFont }}>
             <span style={{ color: errorColor }}>■ RED below 0.1%</span>
             <span style={{ color: orange }}>■ AMBER 0.1% to 1%</span>
