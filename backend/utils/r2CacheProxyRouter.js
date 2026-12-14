@@ -52,6 +52,7 @@ const ALLOWED_FILES = new Set([
   "team-wallets-balance-history.json",
   "cex-balance-history.json",
   "cex-liquidity.json",
+  "cex-liquidity-history.json",
   "competitor-liquidity.json",
   "migration-wallet-history.json",
   "etn-bridge.json",

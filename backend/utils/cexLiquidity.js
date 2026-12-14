@@ -3,6 +3,10 @@ import { getBook as getMexcBook } from "./mexcPublicBook.js";
 import { getBook as getGateBook } from "./gatePublicBook.js";
 import { getBook as getBiconomyBook } from "./biconomyPublicBook.js";
 import { setCexLiquidityCache } from "../state/cexLiquidityState.js";
+import { getCexLiquidityHistory, setCexLiquidityHistory } from "../state/cexLiquidityHistoryState.js";
+import { getCexBalanceHistoryCache } from "../state/cexBalanceHistoryState.js";
+import { BRIDGE_PROXY_ADDRESS } from "./etnBridge.js";
+import { ethers } from "ethers";
 
 // Publishes how much ETN is actually for sale on each CEX order book near the market price — the
 // "sellable" side of the CEX Balances tab's liquidity card. Balances on an exchange mostly sit as
@@ -58,6 +62,54 @@ export function summarizeBook(book, bandPct = BAND_PCT) {
   };
 }
 
+export const HISTORY_POINTS = 24 * 366; // hourly for a rolling 12 months plus a day's margin
+
+/** One hour's raw figures, from the ETN venues and the tracked CEX balances (bridge excluded). `time` is the hour's start in UTC. */
+export function buildLiquidityPoint({ time, cexEtn, near2Etn, forSale5Etn }) {
+  return { time, cexEtn, near2Etn, forSale5Etn };
+}
+
+/** Appends the point for its hour, keeping the most recent `maxPoints`, oldest first. An hour already recorded is left as it was. */
+export function addHourlyPoint(points, point, maxPoints = HISTORY_POINTS) {
+  if (points.some((p) => p.time === point.time)) return points;
+  return [...points, point].sort((a, b) => a.time.localeCompare(b.time)).slice(-maxPoints);
+}
+
+function cexEtnOf(addresses) {
+  return addresses
+    .filter((a) => a.address.toLowerCase() !== BRIDGE_PROXY_ADDRESS.toLowerCase())
+    .reduce((sum, a) => sum + Number(ethers.formatEther(BigInt(a.balance || "0"))), 0);
+}
+
+// The hour already recorded this process, so cycles within the same hour skip the R2 read and write.
+let lastRecordedHour = null;
+
+// Records the first reading at or after the top of each UTC hour (publish cycles run every few minutes).
+async function recordHourlyPoint(venues) {
+  try {
+    const hour = new Date();
+    hour.setUTCMinutes(0, 0, 0);
+    const time = hour.toISOString();
+    if (time === lastRecordedHour) return;
+
+    const { addresses } = await getCexBalanceHistoryCache();
+    if (addresses.length === 0) return; // CEX balances not published yet — don't record an hour that reads as zero
+    const points = await getCexLiquidityHistory();
+    if (!points.some((p) => p.time === time)) {
+      const point = buildLiquidityPoint({
+        time,
+        cexEtn: cexEtnOf(addresses),
+        near2Etn: venues.reduce((sum, v) => sum + v.sellableEtn, 0),
+        forSale5Etn: venues.reduce((sum, v) => sum + v.askEtn, 0),
+      });
+      await setCexLiquidityHistory(addHourlyPoint(points, point));
+    }
+    lastRecordedHour = time;
+  } catch (err) {
+    console.warn("⚠️  CEX liquidity history not recorded this cycle:", err.message);
+  }
+}
+
 export async function refreshAndPublish() {
   if (isRunning) return;
   isRunning = true;
@@ -88,6 +140,7 @@ export async function refreshAndPublish() {
       return;
     }
     await setCexLiquidityCache({ venues, bandPct: BAND_PCT, sellableBandPct: SELLABLE_BAND_PCT });
+    await recordHourlyPoint(venues);
   } catch (err) {
     console.error("⚠️  CEX liquidity refresh failed:", err.message);
   } finally {
