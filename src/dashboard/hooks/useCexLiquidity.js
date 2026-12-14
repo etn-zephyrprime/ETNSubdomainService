@@ -13,7 +13,6 @@ export function useCexLiquidity() {
       return {
         venues: Array.isArray(data?.venues) ? data.venues : [],
         bandPct: data?.bandPct ?? null,
-        sellableBandPct: data?.sellableBandPct ?? null,
         updatedAt: data?.updatedAt ?? null,
       };
     } catch (err) {
