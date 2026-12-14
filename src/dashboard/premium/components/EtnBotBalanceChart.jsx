@@ -5,9 +5,9 @@ import { green, gold, orange, blue, error as errorColor, muted, mutedLight, bord
 const AUTH_PURPOSE = "Premium Dashboard";
 const REFRESH_MS = 5 * 60 * 1000;
 const WINDOW_MS = 90 * 86400000;
-const W = 640;
-const H = 220;
-const PAD = { top: 12, right: 64, bottom: 24, left: 72 };
+const W = 960;
+const H = 440;
+const PAD = { top: 20, right: 80, bottom: 36, left: 88 };
 const SERIES = [
   { key: "etn", label: "ETN", color: green, axis: "left" },
   { key: "totalEtn", label: "Total in ETN", color: gold, axis: "left" },
