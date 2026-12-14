@@ -453,10 +453,17 @@ export async function buildDefiFarmEvents(defiActivity, priorityAssets = null) {
   // gets priced for free if already cached, and never triggers a fresh bulk backfill on the
   // critical path. generateStatement never passes priorityAssets, so a Statement's DeFi pricing is
   // always full and complete, unaffected by this.
-  const priceAt = (tokenAddress, timestamp) =>
-    priorityAssets && !priorityAssets.has(tokenAddress.toLowerCase())
+  let earliestUnpricedMs = null; // earliest row priced as null — the unlock fallback for it isn't final, so the ledger built here isn't either
+  const priceAt = async (tokenAddress, timestamp) => {
+    const priceUsd = await (priorityAssets && !priorityAssets.has(tokenAddress.toLowerCase())
       ? getCachedHistoricalPriceUsd(tokenAddress, timestamp)
-      : getHistoricalPriceUsd(tokenAddress, timestamp).catch(() => null);
+      : getHistoricalPriceUsd(tokenAddress, timestamp).catch(() => null));
+    if (priceUsd == null) {
+      const ms = timestamp.getTime();
+      if (earliestUnpricedMs == null || ms < earliestUnpricedMs) earliestUnpricedMs = ms;
+    }
+    return priceUsd;
+  };
 
   for (const row of defiActivity) {
     const timestamp = new Date(row.timestamp);
@@ -580,7 +587,7 @@ export async function buildDefiFarmEvents(defiActivity, priorityAssets = null) {
     }
   }
 
-  return { events, perLabel, unresolvedCount };
+  return { events, perLabel, unresolvedCount, earliestUnpricedMs };
 }
 
 /** Every token address that's ever been part of a wallet's farm/staking activity — the "Staking /
@@ -646,12 +653,17 @@ export async function computeGasFeesUsd(transfersInPeriod) {
   const priceForDay = makeDailyEtnPriceLookup();
   let totalGasWei = 0n;
   let totalGasUsd = new Decimal(0);
+  let earliestUnpricedGasMs = null; // a gas row that couldn't be priced is left out of the total — a ledger built on that total isn't final
   for (const row of gasRows) {
     totalGasWei += BigInt(row.gas_fee_wei);
     const usd = await gasRowUsd(row, priceForDay);
     if (usd) totalGasUsd = totalGasUsd.plus(usd);
+    else {
+      const ms = new Date(row.timestamp).getTime();
+      if (earliestUnpricedGasMs == null || ms < earliestUnpricedGasMs) earliestUnpricedGasMs = ms;
+    }
   }
-  return { totalGasEtn: ethers.formatEther(totalGasWei), totalGasUsd };
+  return { totalGasEtn: ethers.formatEther(totalGasWei), totalGasWei, totalGasUsd, earliestUnpricedGasMs };
 }
 
 /** getHistoricalPriceUsd(ETN) memoized per UTC day for one caller's run. ETN's historical price is

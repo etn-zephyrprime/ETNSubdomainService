@@ -134,11 +134,25 @@ class PooledLedger {
   }
 }
 
+export function createPooledLedger() {
+  return new PooledLedger();
+}
+
+/** Independent copy of a pooled ledger's state (see cloneFifoLedger in fifoLotEngine.js for why this is needed). */
+export function clonePooledLedger(src) {
+  const copy = new PooledLedger();
+  for (const [token, pool] of src.poolsByToken) copy.poolsByToken.set(token, { ...pool });
+  for (const [token, pool] of src.lockedByToken) copy.lockedByToken.set(token, { ...pool });
+  copy.realizedEvents = src.realizedEvents.slice();
+  copy.realizedPnlUsdTotal = src.realizedPnlUsdTotal;
+  return copy;
+}
+
 /**
  * Applies one event to a PooledLedger. Shared by replayPooled and replayPooledCheckpoints so the two
  * never disagree on what an event does.
  */
-function applyPooledEvent(ledger, event) {
+export function applyPooledEvent(ledger, event) {
   switch (event.kind) {
     case "in":
     case "self_in":
