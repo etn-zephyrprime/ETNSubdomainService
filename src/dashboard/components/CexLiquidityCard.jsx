@@ -22,7 +22,7 @@ const ETN_TOTAL_SUPPLY = 21_000_000_000;
 const RAG_THRESHOLDS = { greenPct: 1, amberPct: 0.1 };
 
 function ragOf(pct) {
-  if (pct == null) return null;
+  if (pct == null || !Number.isFinite(pct)) return null;
   if (pct >= RAG_THRESHOLDS.greenPct) return { label: "GREEN", color: green };
   if (pct >= RAG_THRESHOLDS.amberPct) return { label: "AMBER", color: orange };
   return { label: "RED", color: errorColor };
@@ -86,17 +86,19 @@ export default function CexLiquidityCard({ addresses, etnUsdPrice }) {
       cexEtn,
       forSaleEtn: venues.length ? forSaleEtn : null,
       forSaleUsdt: venues.length ? forSaleUsdt : null,
+      forSalePct: venues.length ? (forSaleEtn / ETN_TOTAL_SUPPLY) * 100 : null,
       sellableEtn,
       sellableUsdt: venues.length ? nearUsdt : null,
       sellablePct: sellableEtn == null ? null : (sellableEtn / ETN_TOTAL_SUPPLY) * 100,
-      forSalePct: venues.length ? (forSaleEtn / ETN_TOTAL_SUPPLY) * 100 : null,
+      ratingEtn: venues.length ? Math.min(cexEtn, forSaleEtn) : null,
+      ratingPct: venues.length ? (Math.min(cexEtn, forSaleEtn) / ETN_TOTAL_SUPPLY) * 100 : null,
       idleEtn,
       teamEtn,
       coverage: sellableEtn > 0 && teamEtn != null ? teamEtn / sellableEtn : null,
     };
   }, [addresses, liquidity, teamWallets]);
 
-  const rag = ragOf(figures.sellablePct);
+  const rag = ragOf(figures.ratingPct);
   const bandPct = liquidity?.bandPct ?? 5;
   const cur = bridge?.current;
 
@@ -105,9 +107,9 @@ export default function CexLiquidityCard({ addresses, etnUsdPrice }) {
       <CornerBrackets color={green} />
       <div style={sectionLabelStyle}>Liquidity Position</div>
       <div style={{ fontSize: 12, color: mutedLight, marginBottom: 14, lineHeight: 1.5 }}>
-        Sellable now is the ETN offered for sale within ±2% of the market price on the order books we read (the
-        standard exchange depth benchmark), capped by ETN held on tracked exchange addresses. The rest of an exchange
-        balance is treated as idle deposits.
+        Sellable now (±2%) is the ETN offered for sale within ±2% of the market price on the order books we read,
+        capped by ETN held on tracked exchange addresses. The rating uses the ±{bandPct}% figure on the same basis.
+        The rest of an exchange balance is treated as idle deposits.
       </div>
 
       {rag && liquidity && (
@@ -116,16 +118,16 @@ export default function CexLiquidityCard({ addresses, etnUsdPrice }) {
             <div style={{ fontFamily: monoFont, fontSize: 40, fontWeight: 900, letterSpacing: 2, color: rag.color, lineHeight: 1 }}>{rag.label}</div>
             <div style={{ flex: "1 1 260px" }}>
               <div style={{ fontSize: 15, color: "#fff", fontWeight: 700 }}>
-                {figures.sellablePct.toFixed(3)}% of total supply sellable within ±{liquidity.sellableBandPct ?? 2}%
+                {figures.ratingPct.toFixed(3)}% of total supply sellable within ±{bandPct}%
               </div>
               <div style={{ fontSize: 12, color: mutedLight, marginTop: 4 }}>
-                {formatEtnAmount(figures.sellableEtn)} ETN of 21B total supply
+                {formatEtnAmount(figures.ratingEtn)} ETN of 21B total supply
               </div>
             </div>
           </div>
 
           <div style={{ position: "relative", height: 10, borderRadius: 5, marginTop: 16, background: `linear-gradient(to right, ${errorColor} 50%, ${orange} 50% 75%, ${green} 75%)`, opacity: 0.9 }}>
-            <div style={{ position: "absolute", top: -5, left: `${gaugePosition(figures.sellablePct)}%`, width: 4, height: 20, marginLeft: -2, background: "#fff", borderRadius: 2 }} />
+            <div style={{ position: "absolute", top: -5, left: `${gaugePosition(figures.ratingPct)}%`, width: 4, height: 20, marginLeft: -2, background: "#fff", borderRadius: 2 }} />
           </div>
           <div style={{ position: "relative", height: 14, marginTop: 6, fontFamily: monoFont, fontSize: 10, color: muted }}>
             <span style={{ position: "absolute", left: "0%" }}>0.001%</span>
