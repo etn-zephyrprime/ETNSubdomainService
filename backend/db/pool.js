@@ -7,10 +7,33 @@ import { registerCache } from "../utils/boundedMap.js";
 // lots, statement request state) is structured/queryable in a way R2's read-modify-write blob
 // pattern doesn't fit well. Same lazy-singleton shape as R2Upload.js's getClient().
 //
-// DATABASE_URL should be Supabase's *pooled* (pgbouncer, port 6543) connection string, not the
-// direct one — this runs as a long-lived Node process, and Supabase's free-tier direct-connection
-// cap is small enough that a handful of concurrent queries could exhaust it outright.
+// DATABASE_URL is Render Postgres's INTERNAL connection string (host like `dpg-xxxx-a`, no domain).
+// Moved off Supabase in Dec 2026 because Supabase's free plan bills every byte the backend reads as
+// egress (~15 GB/month here against a 5 GB cap), while traffic over Render's private network between
+// services in the same region isn't billed at all. See docs/RENDER_POSTGRES_MIGRATION.md.
+// A Supabase pooled (pgbouncer, port 6543) URL still works too, e.g. as the source for
+// scripts/copyDatabase.js.
 let cachedPool = null;
+
+/** TLS setting for a connection string. Render's internal hostname (`dpg-xxxx-a`, no dots) is only
+ * reachable over Render's private network and is used without TLS; every public host (Render's
+ * external `*.render.com` URL, Supabase) requires TLS. Those hosts present certs that aren't in Node's
+ * default trust store for the pooled endpoint, so rejectUnauthorized:false is the providers' own
+ * documented setting, not a general "skip verification" shortcut. DATABASE_SSL=false / =true
+ * overrides the detection (false for a local Postgres with no TLS at all). */
+export function sslOptionFor(connectionString, override = process.env.DATABASE_SSL) {
+  if (override === "false") return false;
+  if (override === "true") return { rejectUnauthorized: false };
+  let host = "";
+  try {
+    host = new URL(connectionString).hostname;
+  } catch {
+    // unparseable URL: keep the old default (TLS on) and let pg report the real problem
+  }
+  // No dots = Render's internal host (or plain `localhost`); 127.0.0.1 = a local dev Postgres.
+  if ((host && !host.includes(".")) || host === "127.0.0.1") return false;
+  return { rejectUnauthorized: false };
+}
 
 export function getPool() {
   if (cachedPool) return cachedPool;
@@ -18,15 +41,11 @@ export function getPool() {
 
   cachedPool = new pg.Pool({
     connectionString: process.env.DATABASE_URL,
-    // Supabase requires SSL and presents a cert not in Node's default trust store for the pooled
-    // connection — rejectUnauthorized:false is Supabase's own documented setting for this, not a
-    // general "skip verification" shortcut. Override via DATABASE_SSL=false only for a local/
-    // non-Supabase Postgres in dev that has no TLS at all.
-    ssl: process.env.DATABASE_SSL === "false" ? false : { rejectUnauthorized: false },
+    ssl: sslOptionFor(process.env.DATABASE_URL),
   });
 
   cachedPool.on("error", (err) => {
-    // A idle-client error (e.g. Supabase recycling a pooled connection) must not crash the whole
+    // An idle-client error (e.g. the server recycling a connection) must not crash the whole
     // process — pg's Pool emits this on the pool itself specifically so it can be handled instead
     // of becoming an unhandled 'error' event, same reasoning as index.js's safeStart() wrapper.
     console.error("⚠️  Postgres pool error (idle client):", err.message);
@@ -47,8 +66,8 @@ export async function query(text, params) {
 }
 
 // ---- Egress instrumentation ------------------------------------------------------------------
-// Supabase's free plan caps EGRESS (bytes leaving the database), and there's no per-query view of it
-// in the dashboard. This tallies, per distinct statement, how many times it ran and roughly how many
+// Supabase's free plan capped EGRESS (bytes leaving the database), which is what this was built for;
+// it stays useful as a cheap "which queries read the most" view on any host. This tallies, per distinct statement, how many times it ran and roughly how many
 // bytes came back, and logs the top few once an hour — so "what is actually using our egress" is
 // answerable from the Render logs instead of guessed at. Deliberately cheap: only statements that
 // return 20+ rows are sized (a JSON.stringify of a huge result is itself real CPU), and the per-row
