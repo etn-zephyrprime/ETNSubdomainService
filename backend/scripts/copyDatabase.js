@@ -153,7 +153,10 @@ async function preflight(source, target) {
   const plan = [];
   for (const table of await orderByForeignKeys(target, srcTables)) {
     const [srcCols, tgtCols] = await Promise.all([listColumns(source, table), listColumns(target, table)]);
-    const describe = (cols) => cols.map((c) => `${c.name} ${c.type}`).join(", ");
+    // Compared by name, not position: columns added by migrations that ran in a different order (e.g.
+    // the two 038_* files) sit in a different physical order, which is harmless. The copy names every
+    // column explicitly on both the SELECT and the INSERT.
+    const describe = (cols) => cols.map((c) => `${c.name} ${c.type}`).sort().join(", ");
     if (describe(srcCols) !== describe(tgtCols)) {
       throw new Error(`Column mismatch on ${table}.\n  source: ${describe(srcCols)}\n  target: ${describe(tgtCols)}`);
     }
