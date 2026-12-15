@@ -1,6 +1,7 @@
 // backend/scripts/egressReport.js
 //
-// Read-only: which queries send the most data out of the database (Supabase bills that as egress).
+// Read-only: which queries send the most data out of the database (Supabase billed that as egress;
+// on Render Postgres, same-region private traffic is free, so this is now just a load/heaviness view).
 // Uses Postgres's pg_stat_statements (enabled on Supabase by default): per normalized query, how
 // many times it ran, how many rows it returned in total, and an estimate of the bytes those rows
 // carried (rows x the average row width of the table it reads, from pg_stats).
@@ -69,5 +70,9 @@ async function main() {
 
 main().catch((err) => {
   console.error("❌ Egress report failed:", err.message);
+  if (/pg_stat_statements/.test(err.message)) {
+    console.error("   pg_stat_statements isn't enabled on this database (Supabase has it on by default; Render Postgres");
+    console.error("   needs it once): run  CREATE EXTENSION IF NOT EXISTS pg_stat_statements;  then try again.");
+  }
   process.exitCode = 1;
 });
