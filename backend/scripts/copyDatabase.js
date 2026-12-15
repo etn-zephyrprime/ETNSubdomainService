@@ -185,7 +185,8 @@ async function copyTable(sourceClient, target, { table, columns, hasIdentity }) 
   const targetClient = await target.connect();
   // A dropped connection on a checked-out client is emitted as 'error' on the client, and with no
   // listener that crashes the process. The in-flight query rejects anyway and is reported below.
-  targetClient.on("error", () => {});
+  const ignoreClientError = () => {};
+  targetClient.on("error", ignoreClientError);
   let copied = 0;
   let fetchRows = FETCH_START_ROWS;
   let lastProgress = 0;
@@ -217,6 +218,7 @@ async function copyTable(sourceClient, target, { table, columns, hasIdentity }) 
     await targetClient.query("ROLLBACK").catch(() => {});
     throw new Error(`Copying ${table} failed after ${copied} rows: ${err.message}`);
   } finally {
+    targetClient.off("error", ignoreClientError); // the pool reuses this client for the next table
     targetClient.release();
     await sourceClient.query(`CLOSE ${q(cursor)}`).catch(() => {});
   }
