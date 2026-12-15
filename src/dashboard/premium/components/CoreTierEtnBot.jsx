@@ -102,6 +102,9 @@ export default function CoreTierEtnBot({ wallet, getAuthParams, initialReport = 
               color={r.accumulated >= 0 ? green : errorColor}
               sub={`${((r.accumulated / r.budgetEtn) * 100).toFixed(2)}% of ${etn(r.budgetEtn)} · ${signed(r.perDay)}/day over ${r.days.toFixed(1)} days`}
             />
+            {r.profitTakenEtn > 0 && (
+              <Card title="Profit taken out" value={`${etn(r.profitTakenEtn)} ETN`} sub={`${signed(r.accumulated - r.profitTakenEtn)} ETN of the profit still in the bot`} />
+            )}
             <Card title="Bot wallet" value={`${etn(r.wallet.etn)} ETN`} sub={`${usd(r.wallet.USDT)} USDT · ${usd(r.wallet.USDC)} USDC`} />
             {Object.entries(r.exchanges).map(([k, x]) => (
               <Card
@@ -137,7 +140,7 @@ export default function CoreTierEtnBot({ wallet, getAuthParams, initialReport = 
             </table>
             {r.markToMarket?.etnNow > 0 && (
               <div style={{ fontSize: 11, color: muted, marginTop: 6 }}>
-                Mark-to-market (moves with ETN's price): everything converted back to ETN now ≈ {etn(r.markToMarket.etnNow)} ETN against {etn(r.markToMarket.contributedEtn)} put in.
+                Mark-to-market (moves with ETN's price): everything converted back to ETN now ≈ {etn(r.markToMarket.etnNow)} ETN{r.profitTakenEtn > 0 ? ` (counting the ${etn(r.profitTakenEtn)} taken out)` : ""} against {etn(r.markToMarket.contributedEtn)} put in.
               </div>
             )}
           </div>

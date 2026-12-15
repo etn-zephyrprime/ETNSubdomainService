@@ -83,8 +83,9 @@ async function main() {
   if (pf?.floorEtn > 0) console.log(`    profit floor:      ${etn(pf.floorEtn)} ETN — ${signed(pf.profitEtn)} ETN counting open lots (buy side ${signed(pf.buyOpenEtn ?? pf.openEtn)}, sell side ${signed(pf.sellOpenEtn ?? 0)}) at ${(pf.at || "").slice(5, 16)} — ${pf.below ? `BELOW since ${(pf.since || "").slice(5, 16)}: no new ${pf.blockBuys && pf.blockSells ? "lots" : pf.blockBuys ? "buy lots (sells carry on)" : "sell lots (buys carry on)"}` : "OK"}`);
   if (state.cexArb?.trades) console.log(`    from CEX arbitrage:   ${signed(arbGainEtn)} ETN over ${state.cexArb.trades} trade(s) (KuCoin <-> HTX)${state.cexArb.costsEtn ? ", net of withdrawal fees" : ""}`);
   console.log(`    from sell/buyback: ${signed(s.realizedGainEtn)} ETN over ${s.cyclesClosed} cycle(s)`);
+  if (s.profitTakenEtn > 0) console.log(`\n  PROFIT TAKEN OUT:    ${etn(s.profitTakenEtn)} ETN   (you withdrew it; ${signed(accumulated - s.profitTakenEtn)} ETN of the profit is still in the bot)`);
 
-  console.log(`\n  ETN held by the bot: ${etn(botEtnInventory(state))} ETN   (budget${state.gap ? ", less the seed," : ""} plus gains${s.lotsOpen ? ", less open lots" : ""})`);
+  console.log(`\n  ETN held by the bot: ${etn(botEtnInventory(state))} ETN   (budget${state.gap ? ", less the seed," : ""} plus gains${s.lotsOpen ? ", less open lots" : ""}${s.profitTakenEtn > 0 ? ", less profit taken out" : ""})`);
   if (state.gap) {
     const usdt = state.gap.stables.USDT || 0, usdc = state.gap.stables.USDC || 0;
     console.log(`  Working capital:     $${usdt.toFixed(2)} USDT + $${usdc.toFixed(2)} USDC = $${(usdt + usdc).toFixed(2)}   (from the ${etn(s.gapSeedEtn)} ETN seed${deposits.length ? ` + your top-ups of ${deposits.map(([k, v]) => `$${v.toFixed(2)} ${k}`).join(" + ")}` : ""})`);
@@ -170,7 +171,7 @@ async function main() {
     }
   }
 
-  console.log(`\n  (Mark-to-market, moves with ETN's price: converting everything back to ETN right now would leave ${etn(s.etnEquivalentNow)} ETN against ${etn(s.contributedEtn)} ETN put in — after one-off fees and price impact${state.cu ? `; includes the KuCoin catch-up pot and its open lots${cuEstimated ? " (pot deposits made before 28 Oct valued at today's price)" : ""}` : ""}.)`);
+  console.log(`\n  (Mark-to-market, moves with ETN's price: converting everything back to ETN right now would leave ${etn(s.etnEquivalentNow)} ETN${s.profitTakenEtn > 0 ? ` (counting the ${etn(s.profitTakenEtn)} you took out)` : ""} against ${etn(s.contributedEtn)} ETN put in — after one-off fees and price impact${state.cu ? `; includes the KuCoin catch-up pot and its open lots${cuEstimated ? " (pot deposits made before 28 Oct valued at today's price)" : ""}` : ""}.)`);
 }
 
 main().catch((err) => {

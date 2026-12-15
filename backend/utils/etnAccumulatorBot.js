@@ -79,6 +79,9 @@ export function readConfig() {
   return {
     mode: process.env.ETN_BOT_MODE === "live" ? "live" : "paper",
     budgetEtn: num("ETN_BOT_BUDGET_ETN", 100000),
+    // Running total of profit the owner has taken out of the bot wallet by hand (ETN). It still counts
+    // as ETN accumulated; it just leaves the bot's inventory, so "ETN held" matches what's really left.
+    profitTakenEtn: Math.max(0, Number(String(process.env.ETN_BOT_PROFIT_TAKEN_ETN || "0").replace(/[,_\s]/g, "")) || 0),
     clipEtn: num("ETN_BOT_CLIP_ETN", DEFAULT_CONFIG.clipEtn),
     sellBandPct: num("ETN_BOT_SELL_BAND_PCT", DEFAULT_CONFIG.sellBandPct),
     sellStepPct: num("ETN_BOT_SELL_STEP_PCT", DEFAULT_CONFIG.sellStepPct),
@@ -1670,6 +1673,10 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
       if (state.budgetEtn !== cfg.budgetEtn) {
         console.log(`🤖 ETN bot: budget ${state.budgetEtn} -> ${cfg.budgetEtn} ETN (ETN_BOT_BUDGET_ETN changed)`);
         state.budgetEtn = cfg.budgetEtn;
+      }
+      if ((state.profitTakenEtn || 0) !== cfg.profitTakenEtn) {
+        console.log(`🤖 ETN bot: profit taken out ${state.profitTakenEtn || 0} -> ${cfg.profitTakenEtn} ETN (ETN_BOT_PROFIT_TAKEN_ETN changed)`);
+        state.profitTakenEtn = cfg.profitTakenEtn;
       }
       if (cfg.gapEnabled && !state.gap) state.gap = freshGapBook();
       if (cfg.triEnabled && !state.tri) state.tri = freshTriangleBook();

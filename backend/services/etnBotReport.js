@@ -128,6 +128,7 @@ export async function buildReportFrom(state, cfg = readConfig()) {
     byStrategy,
     markToMarket: { etnNow: s.etnEquivalentNow, contributedEtn: s.contributedEtn },
     inventoryEtn: botEtnInventory(state),
+    profitTakenEtn: s.profitTakenEtn,
     wallet,
     exchanges,
     switches: {
