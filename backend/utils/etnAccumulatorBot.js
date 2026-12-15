@@ -42,7 +42,7 @@ import { ARB_DEFAULTS, planArb, arbChecks, buyLegOrder, sellLegOrder, netFill, f
 import { allocateSharedStable, sharedStableAvailable } from "../services/etnSharedStablePool.js";
 import { htxConfigured, getWithdrawRules as htxWithdrawRules, withdraw as htxWithdraw, getBalances as htxBalances, getDepositAddress as htxDepositAddress, getTransfers as htxTransfers } from "./htxClient.js";
 import { kucoinConfigured, getTradeBalances, getSymbolRules, floorToIncrement, marketOrderAndWait, getOrderByClientOid, getBalances, getDepositAddress, innerTransfer, withdraw, getWithdrawRules, marketSellOn, getWithdrawals } from "./kucoinClient.js";
-import { CATCHUP_DEFAULTS, freshCatchupBook, kucoinMid, lagsPct, decideCatchupBuy, decideCatchupClose, decideCatchupSell, decideCatchupBuyBack, applyCatchupBuy, applyCatchupClose, applyCatchupSell, applyCatchupBuyBack, applyCatchupFunding, splitDeposit, openSellUsd, openSellEtn, SELL_SIZING_DEFAULTS, parseLagTiers } from "../services/etnCatchupStrategy.js";
+import { CATCHUP_DEFAULTS, freshCatchupBook, kucoinMid, lagsPct, decideCatchupBuy, decideCatchupClose, decideCatchupSell, decideCatchupBuyBack, decideCatchupStaleBuyBack, applyCatchupBuy, applyCatchupClose, applyCatchupSell, applyCatchupBuyBack, applyCatchupFunding, splitDeposit, openSellUsd, openSellEtn, SELL_SIZING_DEFAULTS, parseLagTiers } from "../services/etnCatchupStrategy.js";
 import { TRIANGLE_DEFAULTS, TRIANGLE_ROUTES, TRIANGLE_POOLS, TRIANGLE_FEE, prescreenEdgePct, routeEdges, decideTriangle, triangleMinOut, freshTriangleBook, applyTriangleTrade } from "../services/etnTriangleStrategy.js";
 
 const WETN = "0x138DAFbDA0CCB3d8E39C19edb0510Fc31b7C1c77";
@@ -79,6 +79,9 @@ export function readConfig() {
   return {
     mode: process.env.ETN_BOT_MODE === "live" ? "live" : "paper",
     budgetEtn: num("ETN_BOT_BUDGET_ETN", 100000),
+    // Running total of profit the owner has taken out of the bot wallet by hand (ETN). It still counts
+    // as ETN accumulated; it just leaves the bot's inventory, so "ETN held" matches what's really left.
+    profitTakenEtn: Math.max(0, Number(String(process.env.ETN_BOT_PROFIT_TAKEN_ETN || "0").replace(/[,_\s]/g, "")) || 0),
     clipEtn: num("ETN_BOT_CLIP_ETN", DEFAULT_CONFIG.clipEtn),
     sellBandPct: num("ETN_BOT_SELL_BAND_PCT", DEFAULT_CONFIG.sellBandPct),
     sellStepPct: num("ETN_BOT_SELL_STEP_PCT", DEFAULT_CONFIG.sellStepPct),
@@ -120,6 +123,10 @@ export function readConfig() {
     cuMaxTradesPerDay: num("ETN_BOT_CU_MAX_TRADES_PER_DAY", 48),
     cuSellEnabled: process.env.ETN_BOT_CU_SELL_ENABLED === "true",
     cuMaxSellEtn: num("ETN_BOT_CU_MAX_SELL_ETN", CATCHUP_DEFAULTS.maxSellEtn),
+    // Stale sell-first lots (decideCatchupStaleBuyBack): open this many days and costing at most
+    // ETN_BOT_CU_STALE_MAX_LOSS_ETN to buy back -> close early to free the sell cap. 0 days = off.
+    cuStaleDays: num("ETN_BOT_CU_STALE_DAYS", CATCHUP_DEFAULTS.staleDays),
+    cuStaleMaxLossEtn: num("ETN_BOT_CU_STALE_MAX_LOSS_ETN", CATCHUP_DEFAULTS.staleMaxLossEtn),
     // Sell side sized by the premium (see SELL_SIZING_DEFAULTS): "lag%:usd,..." and "lag%:minutes,...";
     // "off" = the old one $clip every ETN_BOT_CU_REENTRY_MIN.
     cuSellTiers: tiersEnv("ETN_BOT_CU_SELL_TIERS", "usd", SELL_SIZING_DEFAULTS.sellTiers),
@@ -482,7 +489,8 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
       case "cuBuyBack": {
         const lot = state.cu.lots.find((l) => l.id === order.lotId);
         applyCatchupBuyBack(state.cu, order.lotId, { usdSpent: stableIn, etnBought: etnOut, at, txHash });
-        notifyTrade(`📥 Catch-up buy-back: ${fmtUsd(stableIn)} ${order.stable} -> ${fmtEtn(etnOut)} ETN, ${signedEtn(etnOut - lot.etn)} ETN vs the ${fmtEtn(lot.etn)} sold (lot #${lot.id}). Catch-up total: ${signedEtn(state.cu.gainEtn)} ETN over ${state.cu.closed}`);
+        const staleNote = order.staleDays != null ? ` — early close of a stale lot (open ${order.staleDays.toFixed(1)} days) to free the sell cap` : "";
+        notifyTrade(`📥 Catch-up buy-back: ${fmtUsd(stableIn)} ${order.stable} -> ${fmtEtn(etnOut)} ETN, ${signedEtn(etnOut - lot.etn)} ETN vs the ${fmtEtn(lot.etn)} sold (lot #${lot.id})${staleNote}. Catch-up total: ${signedEtn(state.cu.gainEtn)} ETN over ${state.cu.closed}`);
         break;
       }
       case "hedgeSellEs":
@@ -1671,6 +1679,10 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
         console.log(`🤖 ETN bot: budget ${state.budgetEtn} -> ${cfg.budgetEtn} ETN (ETN_BOT_BUDGET_ETN changed)`);
         state.budgetEtn = cfg.budgetEtn;
       }
+      if ((state.profitTakenEtn || 0) !== cfg.profitTakenEtn) {
+        console.log(`🤖 ETN bot: profit taken out ${state.profitTakenEtn || 0} -> ${cfg.profitTakenEtn} ETN (ETN_BOT_PROFIT_TAKEN_ETN changed)`);
+        state.profitTakenEtn = cfg.profitTakenEtn;
+      }
       if (cfg.gapEnabled && !state.gap) state.gap = freshGapBook();
       if (cfg.triEnabled && !state.tri) state.tri = freshTriangleBook();
       if (cfg.cuEnabled && !state.cu) state.cu = freshCatchupBook(cfg.cuPotUsd);
@@ -1849,10 +1861,11 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
         if (sellLots.length) {
           const etnBack = {};
           for (const l of sellLots) etnBack[l.id] = await quoteBuyEtn(l.stable, l.usd).catch(() => 0);
-          const back = decideCatchupBuyBack(cu, etnBack, { minGainPct: cfg.cuMinGainPct });
+          const back = decideCatchupBuyBack(cu, etnBack, { minGainPct: cfg.cuMinGainPct }) ||
+            decideCatchupStaleBuyBack(cu, etnBack, { staleDays: cfg.cuStaleDays, staleMaxLossEtn: cfg.cuStaleMaxLossEtn });
           if (back) {
             state.cuTradesByDay[day]++;
-            await execute(state, { kind: "cuBuyBack", side: "buyEtn", stable: back.stable, amountIn: back.usd, expectedOut: back.etnBack, lotId: back.lotId });
+            await execute(state, { kind: "cuBuyBack", side: "buyEtn", stable: back.stable, amountIn: back.usd, expectedOut: back.etnBack, lotId: back.lotId, staleDays: back.ageDays ?? null });
             await saveWithRetry(state);
             return;
           }
@@ -2142,7 +2155,7 @@ export async function startEtnAccumulatorBot() {
     (cfg.arbLive ? `; CEX ARB LIVE (KuCoin <-> HTX, min ${cfg.arb.minEdgePct}% / ${fmtUsd(cfg.arb.minProfitUsd)} after fees, up to $${Math.max(...cfg.arb.sizesUsd)})` : cfg.arbPaper ? "; CEX arb paper-only" : "") +
     (cfg.profitFloorEtn > 0 ? `; profit floor ${fmtEtn(cfg.profitFloorEtn)} ETN` : "") +
     (cfg.cexRefill ? `; refills ON (HTX ETN < ${fmtEtn(cfg.refill.htxEtnLow)} -> ${fmtEtn(cfg.refill.htxEtnTarget)}, KuCoin USDT < $${cfg.refill.kucoinUsdtLow} -> $${cfg.refill.kucoinUsdtTarget})` : "") +
-    (cfg.cuEnabled ? `; KuCoin catch-up ON (pot ${fmtUsd(cfg.cuPotUsd)}, lag ${cfg.cuLagPct}%, $${cfg.cuClipUsd} clips, min gain ${cfg.cuMinGainPct}%, sell side ${cfg.cuSellEnabled ? `ON up to ${fmtEtn(cfg.cuMaxSellEtn)} ETN${cfg.cuSellTiers ? `, clips ${cfg.cuSellTiers.map((t) => `$${t.usd} at ${t.lag}%`).join(" / ")}` : ""}${cfg.cuSellReentry ? `, waits ${cfg.cuSellReentry.map((t) => `${t.min}m at ${t.lag}%`).join(" / ")}` : ""}${cfg.fastSellLagPct > 0 ? `, fast path at ${cfg.fastSellLagPct}%+` : ""}` : "off"})` : "; KuCoin catch-up off");
+    (cfg.cuEnabled ? `; KuCoin catch-up ON (pot ${fmtUsd(cfg.cuPotUsd)}, lag ${cfg.cuLagPct}%, $${cfg.cuClipUsd} clips, min gain ${cfg.cuMinGainPct}%, sell side ${cfg.cuSellEnabled ? `ON up to ${fmtEtn(cfg.cuMaxSellEtn)} ETN${cfg.cuStaleDays > 0 ? `, stale lots close after ${cfg.cuStaleDays}d if <= ${fmtEtn(cfg.cuStaleMaxLossEtn)} ETN` : ""}${cfg.cuSellTiers ? `, clips ${cfg.cuSellTiers.map((t) => `$${t.usd} at ${t.lag}%`).join(" / ")}` : ""}${cfg.cuSellReentry ? `, waits ${cfg.cuSellReentry.map((t) => `${t.min}m at ${t.lag}%`).join(" / ")}` : ""}${cfg.fastSellLagPct > 0 ? `, fast path at ${cfg.fastSellLagPct}%+` : ""}` : "off"})` : "; KuCoin catch-up off");
   console.log(`🤖 ETN accumulator bot started — ${cfg.mode.toUpperCase()}, wallet ${wallet?.address ?? "(none, paper)"}, budget ${fmtEtn(cfg.budgetEtn)} ETN, clip ${fmtEtn(cfg.clipEtn)}, band +${cfg.sellBandPct}%, min gain ${cfg.minGainPct}%${gapText}, every ${cfg.intervalMs / 1000}s`);
   const bot = createEtnAccumulatorBot({ provider, wallet, cfg });
   bot.tick();

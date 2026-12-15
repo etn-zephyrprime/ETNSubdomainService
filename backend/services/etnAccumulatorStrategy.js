@@ -43,7 +43,8 @@ export function updateEma(prevEma, price, dtMs, halfLifeMs) {
 
 /** ETN the bot itself owns: budget minus what's sitting in open lots, plus every cycle's gain —
  * and, with the gap mode on (services/etnGapStrategy.js), plus its gains, minus the ETN sold to seed
- * its stablecoin book and any gap trade's first leg still waiting on its second. */
+ * its stablecoin book and any gap trade's first leg still waiting on its second — less any profit the
+ * owner has taken out of the wallet (state.profitTakenEtn, from ETN_BOT_PROFIT_TAKEN_ETN). */
 export function botEtnInventory(state) {
   const openSold = state.lots.filter((l) => l.status === "open").reduce((s, l) => s + l.etnSold, 0);
   const gap = state.gap ? state.gap.gainEtn - state.gap.seedEtn - (state.gapLeg?.etnSold || 0) : 0;
@@ -52,7 +53,7 @@ export function botEtnInventory(state) {
   // close them, so only the closed lots' gain joins the inventory.
   // Open sell-first lots have sold the bot's own ETN, so it's out until bought back.
   const catchup = (state.cu?.gainEtn || 0) - (state.cu?.lots || []).filter((l) => l.kind === "sellFirst").reduce((s, l) => s + l.etn, 0);
-  return state.budgetEtn + state.realizedGainEtn - openSold + gap + triangles + catchup;
+  return state.budgetEtn + state.realizedGainEtn - openSold + gap + triangles + catchup - (state.profitTakenEtn || 0);
 }
 
 /** Realized ETN gain across completed strategies, net of live hedge and CEX-arbitrage fees. */
@@ -138,7 +139,9 @@ export function summarize(state, buybackQuotes = {}, gapStablesEtn = 0, catchup 
   const openBuybackEtn = open.reduce((s, l) => s + (buybackQuotes[l.id] ?? 0), 0);
   const allQuoted = open.every((l) => buybackQuotes[l.id] > 0);
   const cuHeldEtn = catchup.heldEtn || 0, cuStablesEtn = catchup.stablesEtn || 0;
-  const etnNow = botEtnInventory(state) + (allQuoted ? openBuybackEtn : openEtnSold) + gapStablesEtn + cuHeldEtn + cuStablesEtn;
+  // Profit the owner took out still counts as what the bot turned the money put in into.
+  const profitTakenEtn = state.profitTakenEtn || 0;
+  const etnNow = botEtnInventory(state) + profitTakenEtn + (allQuoted ? openBuybackEtn : openEtnSold) + gapStablesEtn + cuHeldEtn + cuStablesEtn;
   // Everything put in, in ETN: the budget plus any stablecoin topped up into the gap book or the
   // catch-up pot (at the ETN value it had when it arrived).
   const contributedEtn = state.budgetEtn + (state.gap?.depositEtn || 0) + (catchup.contributedEtn || 0);
@@ -160,6 +163,7 @@ export function summarize(state, buybackQuotes = {}, gapStablesEtn = 0, catchup 
     gapStablesEtn,
     gapDepositsUsd: state.gap?.depositsUsd || {},
     contributedEtn,
+    profitTakenEtn,
     etnEquivalentNow: etnNow,
     vsHoldPct: (etnNow / contributedEtn - 1) * 100,
   };

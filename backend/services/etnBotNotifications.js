@@ -13,7 +13,12 @@ export function formatEtnBotNotification(text, mode, state) {
   const total = !opportunity && state ? totalAccruedEtn(state) : null;
   const accrued = total == null ? "unavailable" : `${total >= 0 ? "+" : "−"}${Math.round(Math.abs(total)).toLocaleString("en-US")} ETN`;
   const label = opportunity ? "MARKET OPPORTUNITY" : mode.toUpperCase();
-  const footer = opportunity ? "" : `\n\n*Realized ETN accrued: ${accrued}*${mode === "paper" ? "\n\n_ETN strategy trades are simulated in PAPER mode._" : ""}`;
+  // Profit still in the bot after what the owner has taken out (ETN_BOT_PROFIT_TAKEN_ETN): the figure
+  // to watch for the next withdrawal.
+  const taken = !opportunity && state ? state.profitTakenEtn || 0 : 0;
+  const leftEtn = total == null ? null : total - taken;
+  const left = leftEtn == null || !(taken > 0) ? "" : `\n*Profit not yet taken (after ${Math.round(taken).toLocaleString("en-US")} ETN taken out): ${leftEtn >= 0 ? "+" : "−"}${Math.round(Math.abs(leftEtn)).toLocaleString("en-US")} ETN*`;
+  const footer = opportunity ? "" : `\n\n*Realized ETN accrued: ${accrued}*${left}${mode === "paper" ? "\n\n_ETN strategy trades are simulated in PAPER mode._" : ""}`;
   return `*ETN Accumulator Bot — ${label}*\n\n${text}${footer}`;
 }
 

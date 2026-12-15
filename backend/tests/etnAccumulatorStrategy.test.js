@@ -66,6 +66,20 @@ test("books: inventory, realized gain and summary", () => {
   assert.ok(Math.abs(sum.vsHoldPct - 0.3) < 1e-9);
 });
 
+test("profit taken out leaves the inventory but still counts as accumulated and in mark-to-market", () => {
+  const s = fresh();
+  applySell(s, { id: 1, stable: "USDT", etnSold: 10000, stableAmount: 22, txHash: "0xa", at: "t" });
+  applyBuyback(s, 1, { etnBought: 10500, txHash: "0xb", at: "t" });
+  const before = summarize(s);
+  s.profitTakenEtn = 400;
+  assert.equal(botEtnInventory(s), 100100);
+  assert.equal(totalAccruedEtn(s), 500);
+  const after = summarize(s);
+  assert.equal(after.profitTakenEtn, 400);
+  assert.equal(after.etnEquivalentNow, before.etnEquivalentNow);
+  assert.equal(after.vsHoldPct, before.vsHoldPct);
+});
+
 test("total accrued gain combines realized strategies net of hedge and arbitrage fees", () => {
   assert.equal(totalAccruedEtn({
     realizedGainEtn: 10,
