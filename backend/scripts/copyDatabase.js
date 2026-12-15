@@ -76,8 +76,13 @@ async function listColumns(pool, table) {
 }
 
 async function appliedMigrations(pool) {
-  const { rows } = await pool.query("SELECT filename FROM schema_migrations ORDER BY filename").catch(() => ({ rows: null }));
-  return rows ? rows.map((r) => r.filename) : null;
+  try {
+    const { rows } = await pool.query("SELECT filename FROM schema_migrations ORDER BY filename");
+    return rows.map((r) => r.filename);
+  } catch (err) {
+    if (err.code === "42P01") return null; // connected fine, the table just isn't there
+    throw err; // can't connect / auth failed / wrong host: report the real error, not "no table"
+  }
 }
 
 /** Tables ordered so every table comes after the tables its foreign keys point at. */
@@ -120,7 +125,14 @@ async function countRows(pool, tables) {
 }
 
 async function preflight(source, target) {
-  const [srcMig, tgtMig] = await Promise.all([appliedMigrations(source), appliedMigrations(target)]);
+  const connect = (pool, side, envName) =>
+    appliedMigrations(pool).catch((err) => {
+      const hint = /supabase\.co$/.test(hostOf(process.env[envName])) && !/^db\./.test(hostOf(process.env[envName]))
+        ? "\n  That host looks like the Supabase PROJECT API URL. Use the Postgres connection string instead (the backend's own DATABASE_URL)."
+        : "";
+      throw new Error(`Couldn't query the ${side} database (${hostOf(process.env[envName])}): ${err.message}${hint}`);
+    });
+  const [srcMig, tgtMig] = await Promise.all([connect(source, "source", "SOURCE_DATABASE_URL"), connect(target, "target", "TARGET_DATABASE_URL")]);
   if (!srcMig) throw new Error("Source has no schema_migrations table. Is SOURCE_DATABASE_URL the right database?");
   if (!tgtMig) throw new Error("Target has no schema_migrations table. Run `npm run migrate` against the target first.");
   const missingOnTarget = srcMig.filter((f) => !tgtMig.includes(f));
