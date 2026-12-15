@@ -308,6 +308,11 @@ export default function DashboardApp() {
           </div>
           <div style={{ fontSize: 13, color: mutedLight, marginTop: 12 }}>
             Live Electroneum network stats and wallet lookup, plus multi-wallet portfolio tracking, PnL, and DeFi position monitoring for Core Tier members.
+            {" "}Purchasing Core Tier and PnL Statements buys and burns{" "}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "#fff", fontWeight: 700 }}>CORE<img src="/token-logos/CORE.png" alt="CORE" style={{ width: 16, height: 16, objectFit: "contain" }} /></span>
+            {" "}and{" "}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "#fff", fontWeight: 700 }}>CLUB<img src="/token-logos/CLUB.png" alt="CLUB" style={{ width: 16, height: 16, objectFit: "contain" }} /></span>
+            {" "}tokens on Electroneum.
           </div>
         </div>
 

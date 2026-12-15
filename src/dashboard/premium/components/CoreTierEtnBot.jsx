@@ -4,6 +4,7 @@ import CollapsibleCoreTierPanel from "./CollapsibleCoreTierPanel.jsx";
 import DashboardButton from "./DashboardButton.jsx";
 import DashboardPanel from "./DashboardPanel.jsx";
 import { useEtnBot } from "../../hooks/useEtnBot.js";
+import EtnBotBalanceChart from "./EtnBotBalanceChart.jsx";
 import { EXPLORER_BASE_URL } from "../../../config.js";
 import { green, gold, orange, blue, error as errorColor, muted, mutedLight, border, panel2, monoFont } from "../../theme.js";
 
@@ -140,6 +141,8 @@ export default function CoreTierEtnBot({ wallet, getAuthParams, initialReport = 
               </div>
             )}
           </div>
+
+          <EtnBotBalanceChart wallet={wallet} getAuthParams={getAuthParams} />
 
           {(r.openCatchupLots.length > 0 || r.openLots.length > 0) && (
             <div>

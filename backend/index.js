@@ -32,6 +32,8 @@ import { startTeamWalletDestinations } from "./utils/teamWalletsDestinations.js"
 import { startTeamWalletsCache } from "./utils/teamWalletsCache.js";
 import { startTeamWalletsBalanceHistory } from "./utils/teamWalletsBalanceHistory.js";
 import { startCexBalanceHistory } from "./utils/cexBalanceHistory.js";
+import { startCexLiquidity } from "./utils/cexLiquidity.js";
+import { startCompetitorLiquidity } from "./utils/competitorLiquidity.js";
 import { startMigrationWalletTracker } from "./utils/migrationWalletTracker.js";
 import { startMemoryMonitor } from "./utils/memoryMonitor.js";
 import { startExpiryAlertScheduler } from "./utils/expiryAlertScheduler.js";
@@ -67,6 +69,7 @@ import { startPnlSnapshotScheduler } from "./utils/pnlSnapshotScheduler.js";
 import { startPriceTopUpScheduler } from "./utils/priceTopUpScheduler.js";
 import { startBlockscoutWatch } from "./utils/blockscoutWatch.js";
 import { startEtnAccumulatorBot } from "./utils/etnAccumulatorBot.js";
+import { startEtnBotHistory } from "./services/etnBotHistory.js";
 import pnlSnapshotRouter from "./utils/pnlSnapshotRouter.js";
 import adminSplitRouter from "./utils/adminSplitRouter.js";
 import appRegistryAdminRouter from "./utils/appRegistryAdminRouter.js";
@@ -165,6 +168,8 @@ app.listen(PORT, () => {
   startTeamWalletsCache();
   startTeamWalletsBalanceHistory();
   startCexBalanceHistory();
+  startCexLiquidity();
+  startCompetitorLiquidity();
   startMigrationWalletTracker();
   startEtnBridge();
   startHyperlaneBridge();
@@ -223,5 +228,6 @@ app.listen(PORT, () => {
 
   // ETN accumulator bot — off unless ETN_BOT_ENABLED=true; paper-trades unless ETN_BOT_MODE=live.
   safeStart("ETN accumulator bot", startEtnAccumulatorBot);
+  safeStart("ETN bot balance history", startEtnBotHistory);
   safeStart("Argus Bubblemaps worker", startBubblemapWorker);
 });

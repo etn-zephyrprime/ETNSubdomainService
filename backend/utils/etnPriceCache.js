@@ -1,4 +1,6 @@
+import { ethers } from "ethers";
 import { getEtnPriceCache, setEtnPriceCache } from "../state/etnPriceState.js";
+import { createRpcProvider } from "./rpcProvider.js";
 
 // Keeps a small public JSON cache of the live ETN/USD price in R2, so every price shown on the
 // site (subname pricing, marketplace listings, registration fees, burn pool balance) can show a
@@ -21,6 +23,18 @@ const CACHE_INTERVAL_MS = process.env.ETN_PRICE_CACHE_INTERVAL_MS
   : 300000;
 const FETCH_ATTEMPTS = 3;
 const FETCH_RETRY_DELAY_MS = 2000;
+
+// Squidlor's on-chain ETN/USD feed (Chainlink AggregatorV3-compatible), read via eth_call on the
+// Electroneum RPC. Used only when CoinGecko has failed after all retries. Squidlor's REST API does
+// not serve Electroneum, so the on-chain read is the only path. roundId does not advance on this
+// feed, so freshness is judged from updatedAt.
+const SQUIDLOR_ETN_USD_FEED = "0x33cB6e42C2A47d72aA8D375CDd343A1DCbC35760";
+const SQUIDLOR_MAX_AGE_SEC = 60 * 60;
+const SQUIDLOR_ABI = [
+  "function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)",
+  "function decimals() view returns (uint8)",
+];
+let squidlorFeed = null;
 
 // Throws (doesn't fall back to anything itself) after exhausting retries -- a single transient
 // blip or rate-limit response shouldn't immediately count as "CoinGecko is down"; the caller
@@ -51,6 +65,20 @@ async function fetchEtnUsd() {
   throw lastErr;
 }
 
+// Throws if the feed is unreadable, non-positive, or its updatedAt is older than SQUIDLOR_MAX_AGE_SEC.
+async function fetchSquidlorEtnUsd() {
+  if (!squidlorFeed) {
+    squidlorFeed = new ethers.Contract(SQUIDLOR_ETN_USD_FEED, SQUIDLOR_ABI, createRpcProvider({ batchMaxCount: 1 }));
+  }
+  const [, answer, , updatedAt] = await squidlorFeed.latestRoundData();
+  const decimals = await squidlorFeed.decimals();
+  const ageSec = Math.floor(Date.now() / 1000) - Number(updatedAt);
+  if (ageSec > SQUIDLOR_MAX_AGE_SEC) throw new Error(`Squidlor feed stale (${ageSec}s old)`);
+  const price = Number(ethers.formatUnits(answer, decimals));
+  if (!Number.isFinite(price) || price <= 0) throw new Error(`Squidlor feed returned invalid price ${price}`);
+  return price;
+}
+
 let isRunning = false;
 
 async function refreshAndPublish() {
@@ -62,22 +90,29 @@ async function refreshAndPublish() {
     try {
       usd = await fetchEtnUsd();
     } catch (err) {
-      const previous = await getEtnPriceCache();
-
-      if (previous?.usd) {
-        // Cache already holds the right value -- nothing to publish. Explicitly not calling
-        // setEtnPriceCache() here: doing so would just bump `updatedAt` to now against an
-        // unchanged price, misrepresenting a stale value as freshly confirmed.
+      try {
+        usd = await fetchSquidlorEtnUsd();
         console.warn(
-          `⚠️  ETN price cache: CoinGecko fetch failed after ${FETCH_ATTEMPTS} attempts (${err.message}) — keeping previous price $${previous.usd.toFixed(6)} from ${previous.updatedAt}`
+          `⚠️  ETN price cache: CoinGecko fetch failed after ${FETCH_ATTEMPTS} attempts (${err.message}) — using Squidlor on-chain feed $${usd.toFixed(6)}`
         );
-        return;
-      }
+      } catch (squidlorErr) {
+        const previous = await getEtnPriceCache();
 
-      console.warn(
-        `⚠️  ETN price cache: CoinGecko fetch failed after ${FETCH_ATTEMPTS} attempts (${err.message}) and nothing cached yet — publishing hardcoded fallback $${FALLBACK_USD_PRICE}`
-      );
-      usd = FALLBACK_USD_PRICE;
+        if (previous?.usd) {
+          // Cache already holds the right value -- nothing to publish. Explicitly not calling
+          // setEtnPriceCache() here: doing so would just bump `updatedAt` to now against an
+          // unchanged price, misrepresenting a stale value as freshly confirmed.
+          console.warn(
+            `⚠️  ETN price cache: CoinGecko (${err.message}) and Squidlor (${squidlorErr.message}) both failed — keeping previous price $${previous.usd.toFixed(6)} from ${previous.updatedAt}`
+          );
+          return;
+        }
+
+        console.warn(
+          `⚠️  ETN price cache: CoinGecko (${err.message}) and Squidlor (${squidlorErr.message}) both failed and nothing cached yet — publishing hardcoded fallback $${FALLBACK_USD_PRICE}`
+        );
+        usd = FALLBACK_USD_PRICE;
+      }
     }
 
     await setEtnPriceCache(usd);

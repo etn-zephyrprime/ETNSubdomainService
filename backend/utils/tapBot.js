@@ -12,7 +12,7 @@
 // token that already has a webhook set elsewhere will make getUpdates fail with a 409 conflict.
 import { ethers } from "ethers";
 import QRCode from "qrcode";
-import { recordTap, getTapStats, getLeaderboard } from "../db/tapBotTaps.js";
+import { recordTap, getTapStats, getLeaderboard, getTapMenu, setTapMenu } from "../db/tapBotTaps.js";
 import { buildBurnGif } from "./tapBurnGif.js";
 import { rollHuntDrop, prizeAddress } from "./tapHunt.js";
 import {
@@ -45,11 +45,13 @@ const MENU_KEYBOARD = {
 };
 
 // The menu is the one bot message that is never auto-deleted, so the topic always has a button
-// to tap. Only one menu exists at a time: posting a new one removes the previous one.
+// to tap. Only one menu exists at a time: posting a new one removes the previous one. The anchor
+// is persisted so a restart reuses the existing menu rather than leaving the old one behind.
 let menuAnchor = null;
 let burnGif = null;
 
 async function postMenu(token, chatId) {
+  const previous = menuAnchor ?? (await getTapMenu().catch(() => null));
   const message = await callApi(token, "sendMessage", {
     chat_id: chatId,
     message_thread_id: TAP_TOPIC_ID,
@@ -58,8 +60,8 @@ async function postMenu(token, chatId) {
     disable_web_page_preview: true,
     reply_markup: MENU_KEYBOARD,
   });
-  const previous = menuAnchor;
   menuAnchor = { chatId, messageId: message.message_id };
+  setTapMenu(menuAnchor).catch((err) => console.error("⚠️  Tap bot could not store menu anchor:", err.message));
   if (previous) {
     callApi(token, "deleteMessage", { chat_id: previous.chatId, message_id: previous.messageId }).catch(() => {});
   }
@@ -68,6 +70,7 @@ async function postMenu(token, chatId) {
 
 // Re-posts the menu if it has been deleted. An unchanged edit is a no-op that proves it still exists.
 async function ensureMenu(token) {
+  if (!menuAnchor) menuAnchor = await getTapMenu().catch(() => null);
   if (!menuAnchor) return postMenu(token, TAP_CHAT_ID);
   try {
     await editText(token, menuAnchor.chatId, menuAnchor.messageId, await menuText());
@@ -258,44 +261,49 @@ async function handleTap(ctx, chatId, from) {
 
     trackReceipt(result.tx);
     const name = from?.username ? `@${from.username}` : from?.first_name || "someone";
-    let stats = null;
-    try {
-      await recordTap({
-        txHash: result.hash,
-        chatId,
-        userId: from?.id,
-        username: from?.username,
-        firstName: from?.first_name,
-      });
-      stats = await getTapStats();
-    } catch (err) {
-      console.error("⚠️  Tap bot could not record tap:", err.message);
-    }
-
-    const taps = stats ? `Tap #${stats.taps} by ${escapeHtml(name)}` : `Tapped by ${escapeHtml(name)}`;
     const flair = maybeFlair();
-    const hunt = await rollHuntDrop(from.id).catch((err) => {
-      console.error("⚠️  Tap hunt roll failed:", err.message);
-      return null;
-    });
-    let huntLine = "";
-    if (hunt) {
-      const delivered = await sendDirect(ctx.token, from.id, huntMessage(hunt));
-      huntLine =
-        `\n📜 ${escapeHtml(hunt.sentence)}` +
-        (delivered ? "" : "\n📩 Start a private chat with me to receive your words.");
-    }
-    await setProgress(
-      `🔥 <b>${taps}</b>\n<a href="${EXPLORER_BASE_URL}/tx/${result.hash}">View transaction</a>\n` +
-        `⛽ ${fuelGauge(result.balance)}${flair}${huntLine}`,
-    );
+    const txLink = `<a href="${EXPLORER_BASE_URL}/tx/${result.hash}">View transaction</a>`;
+    const gauge = `⛽ ${fuelGauge(result.balance)}${flair}`;
+    await setProgress(`🔥 <b>Tapped by ${escapeHtml(name)}</b>\n${txLink}\n${gauge}`);
 
-    if (hunt?.won) {
-      await sendText(ctx.token, chatId, "🏁 <b>Someone has collected all 24 words!</b>");
-    }
+    try {
+      let stats = null;
+      try {
+        await recordTap({
+          txHash: result.hash,
+          chatId,
+          userId: from?.id,
+          username: from?.username,
+          firstName: from?.first_name,
+        });
+        stats = await getTapStats();
+      } catch (err) {
+        console.error("⚠️  Tap bot could not record tap:", err.message);
+      }
 
-    if (stats && stats.taps % MILESTONE_EVERY === 0) {
-      await sendText(ctx.token, chatId, `🎉 <b>Milestone!</b> ${stats.taps.toLocaleString()} taps burned so far.`);
+      const taps = stats ? `Tap #${stats.taps} by ${escapeHtml(name)}` : `Tapped by ${escapeHtml(name)}`;
+      const hunt = await rollHuntDrop(from.id).catch((err) => {
+        console.error("⚠️  Tap hunt roll failed:", err.message);
+        return null;
+      });
+      let huntLine = "";
+      if (hunt) {
+        const delivered = await sendDirect(ctx.token, from.id, huntMessage(hunt));
+        huntLine =
+          `\n📜 ${escapeHtml(hunt.sentence)}` +
+          (delivered ? "" : "\n📩 Start a private chat with me to receive your words.");
+      }
+      await setProgress(`🔥 <b>${taps}</b>\n${txLink}\n${gauge}${huntLine}`);
+
+      if (hunt?.won) {
+        await sendText(ctx.token, chatId, "🏁 <b>Someone has collected all 24 words!</b>");
+      }
+
+      if (stats && stats.taps % MILESTONE_EVERY === 0) {
+        await sendText(ctx.token, chatId, `🎉 <b>Milestone!</b> ${stats.taps.toLocaleString()} taps burned so far.`);
+      }
+    } catch (err) {
+      console.error("⚠️  Tap bookkeeping failed:", err.message);
     }
   } catch (err) {
     console.error("⚠️  Tap failed:", err.message);

@@ -54,12 +54,13 @@ function parseAddressList(raw) {
 // see backend/services/pnlStatementGenerator.js — so this only kicks it off and links to the
 // viewer, which is where the user watches it move from PENDING_GENERATION to GENERATED.
 export default function PnlStatementRequest({ wallet }) {
-  const { isConfigured, getPayTokenPnlPrice, getCoreDiscountBps, getDiscountInfo, getQuote, computePeriodPrices, purchasePnlPeriods, waitForStatementRequests, loading, error } = usePnlPurchase();
+  const { isConfigured, getPayTokenPnlPrice, getCoreDiscountBps, getBurnShares, getDiscountInfo, getQuote, computePeriodPrices, purchasePnlPeriods, waitForStatementRequests, loading, error } = usePnlPurchase();
   const { getNamesOwnedBy } = useOwnedNames();
 
   const [pricePerPeriod, setPricePerPeriod] = useState(null);
   const [payToken, setPayToken] = useState(NATIVE_PAY_TOKEN);
   const [coreDiscountBps, setCoreDiscountBps] = useState(0n);
+  const [burnShares, setBurnShares] = useState(null);
   const [quotedTotal, setQuotedTotal] = useState(null);
   const [discountInfo, setDiscountInfo] = useState({ discounted: false, reason: null });
   const [activatedDomainNode, setActivatedDomainNode] = useState(null);
@@ -122,6 +123,21 @@ export default function PnlStatementRequest({ wallet }) {
       setLoadError("Couldn't load pricing");
     }
   }, [isConfigured, payToken, getPayTokenPnlPrice, getCoreDiscountBps, getDiscountInfo, findActivatedDomain, wallet?.account]);
+
+  useEffect(() => {
+    if (!isConfigured) return;
+    let cancelled = false;
+    getBurnShares()
+      .then((shares) => {
+        if (!cancelled) setBurnShares(shares);
+      })
+      .catch(() => {
+        if (!cancelled) setBurnShares(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isConfigured, getBurnShares]);
 
   useEffect(() => {
     refresh();
@@ -327,6 +343,25 @@ export default function PnlStatementRequest({ wallet }) {
       </div>
       <div style={{ fontSize: 11, color: mutedLight, marginBottom: 10 }}>
         Pay in ETN, or in CORE for an extra {Number(coreDiscountBps) / 100}% off. The discount stacks with any other discount you qualify for.
+      </div>
+      <div style={{ fontSize: 11, color: mutedLight, marginBottom: 10, lineHeight: 1.6 }}>
+        Where each payment goes:{" "}
+        {burnShares ? (
+          <b style={{ color: "#fff", display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            {burnShares.devPct}% to the dev wallet · {burnShares.corePct}% burns{" "}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              CORE
+              <img src="/token-logos/CORE.png" alt="CORE" style={{ width: 16, height: 16, objectFit: "contain" }} />
+            </span>
+            {" · "}{burnShares.clubPct}% burns{" "}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              CLUB
+              <img src="/token-logos/CLUB.png" alt="CLUB" style={{ width: 16, height: 16, objectFit: "contain" }} />
+            </span>
+          </b>
+        ) : (
+          "loading…"
+        )}
       </div>
       {!discountInfo.discounted && activatedDomainName && (
         <div style={{ fontSize: 11, color: mutedLight, marginBottom: 10 }}>

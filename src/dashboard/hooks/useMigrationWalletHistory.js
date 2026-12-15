@@ -1,9 +1,10 @@
 import { useCallback } from "react";
 import { r2ProxyUrl } from "../../config.js";
 
-// backend/utils/migrationWalletTracker.js publishes one specific wallet's balance history (~12
+// backend/utils/migrationWalletTracker.js publishes the combined balance history of its watched
+// wallets (~12
 // months) plus its own recent transaction activity to R2 — see that file's own header comment for
-// which wallet and why it's watched. Same no-fallback-on-failure pattern as this app's other
+// which wallets and why they're watched. Same no-fallback-on-failure pattern as this app's other
 // R2-backed hooks: a fetch failure just means the section shows nothing, nothing else breaks.
 export function useMigrationWalletHistory() {
   const getMigrationWalletHistory = useCallback(async () => {
