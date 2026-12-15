@@ -18,9 +18,9 @@ import { getMigrationWalletCache, setMigrationWalletCache } from "../state/migra
 const EXPLORER_BASE_URL = process.env.EXPLORER_BASE_URL || "https://blockexplorer.electroneum.com";
 export const MIGRATION_WALLET_ADDRESSES = [
   "0xC25CfD4901aA9b43ab81A57b423fd5D17ace9545", // flagged after the ~2.19B ETN credit
-  "0xabb956edE41EfacBC86f5709962e6fC3F6D63d2f", // suspected team wallet, not yet verified
-  "0x0e8519D89947f2a6113Ae3bbaB88A7679BA42932", // suspected team wallet, not yet verified
-  "0xaeB81b6F7DDd5C6071c44B29D406FA087FcdEa42", // suspected team wallet, not yet verified
+  "0xabb956edE41EfacBC86f5709962e6fC3F6D63d2f", // large migration (200M+ ETN)
+  "0x0e8519D89947f2a6113Ae3bbaB88A7679BA42932", // large migration (200M+ ETN)
+  "0xaeB81b6F7DDd5C6071c44B29D406FA087FcdEa42", // large migration (200M+ ETN)
 ];
 // Far more frequent than the CEX/team-wallet balance-history caches (daily) — the entire point of
 // this tracker is noticing quickly if this specific, unusually large balance ever starts moving,
