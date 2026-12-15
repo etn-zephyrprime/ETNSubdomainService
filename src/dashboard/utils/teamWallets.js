@@ -41,6 +41,11 @@ export const TEAM_WALLET_ADDRESSES = [
   "0xabb956edE41EfacBC86f5709962e6fC3F6D63d2f", // added 2026-12-11 — suspected, not SEAS-verified yet
   "0x0e8519D89947f2a6113Ae3bbaB88A7679BA42932", // added 2026-12-11 — suspected, not SEAS-verified yet
   "0xaeB81b6F7DDd5C6071c44B29D406FA087FcdEa42", // added 2026-12-11 — suspected, not SEAS-verified yet
+  "0xC6907630683b548C07A831F51D17bFE83E9dB72E", // added 2026-12-15 — large migration (200M+ ETN)
+  "0xE8E0cDd75d9280e26d5728238fF2814BB44f680a", // added 2026-12-15 — large migration (200M+ ETN)
+  "0x20EdA8BB5ba7F2fD31Bec4f6f147Dd4eD6878FB5", // added 2026-12-15 — large migration (200M+ ETN)
+  "0xC4003b98846Db709f09715450584E82E31eF3ffD", // added 2026-12-15 — large migration (200M+ ETN)
+  "0xce9dAB40F8F56ADaC6A4eA4DCB15512BebaB19e9", // added 2026-12-15 — large migration (200M+ ETN)
 ];
 
 const TEAM_WALLET_SET = new Set(TEAM_WALLET_ADDRESSES.map((a) => a.toLowerCase()));
