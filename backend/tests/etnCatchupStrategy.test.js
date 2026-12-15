@@ -1,7 +1,7 @@
 // Pure decision tests for services/etnCatchupStrategy.js. Run from backend/: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CATCHUP_DEFAULTS, freshCatchupBook, kucoinMid, lagsPct, decideCatchupBuy, decideCatchupClose, decideCatchupSell, decideCatchupBuyBack, applyCatchupBuy, applyCatchupClose, applyCatchupSell, applyCatchupBuyBack, applyCatchupFunding, splitDeposit, openSellEtn, openSellUsd, SELL_SIZING_DEFAULTS, parseLagTiers } from "../services/etnCatchupStrategy.js";
+import { CATCHUP_DEFAULTS, freshCatchupBook, kucoinMid, lagsPct, decideCatchupBuy, decideCatchupClose, decideCatchupSell, decideCatchupBuyBack, decideCatchupStaleBuyBack, applyCatchupBuy, applyCatchupClose, applyCatchupSell, applyCatchupBuyBack, applyCatchupFunding, splitDeposit, openSellEtn, openSellUsd, SELL_SIZING_DEFAULTS, parseLagTiers } from "../services/etnCatchupStrategy.js";
 import { botEtnInventory, summarize } from "../services/etnAccumulatorStrategy.js";
 
 const cfg = { ...CATCHUP_DEFAULTS, lagPct: 3, clipUsd: 50, minGainPct: 1, reentryMinutes: 15 };
@@ -157,4 +157,23 @@ test("lag tiers parse highest premium first; off/empty = none", () => {
   assert.equal(parseLagTiers("off", "usd"), null);
   assert.equal(parseLagTiers(undefined, "usd"), undefined);
   assert.throws(() => parseLagTiers("3:x", "usd"));
+});
+
+test("stale sell-first lots close early only when old enough and cheap enough; buy-first lots never", () => {
+  const b = funded();
+  applyCatchupBuy(b, { stable: "USDC", usdSpent: 45, etnBought: 23414, at: "2026-11-02T01:36:00Z" }); // buy-first #1, long under water
+  applyCatchupSell(b, { stable: "USDT", etnSold: 44327, usdReceived: 40.29, at: "2026-12-11T03:06:00Z" }); // sell-first #2
+  applyCatchupSell(b, { stable: "USDT", etnSold: 30673, usdReceived: 27.82, at: "2026-12-11T05:04:00Z" }); // sell-first #3
+  const rule = { staleDays: 3, staleMaxLossEtn: 1000 };
+  const back = { 1: 99999, 2: 43800, 3: 30200 }; // #2 -527, #3 -473
+  assert.equal(decideCatchupStaleBuyBack(b, back, rule, Date.parse("2026-12-13T00:00:00Z")), null); // not 3 days yet
+  const d = decideCatchupStaleBuyBack(b, back, rule, Date.parse("2026-12-15T13:00:00Z"));
+  assert.equal(d.lotId, 3); // the cheaper of the two
+  assert.equal(Math.round(d.gainEtn), -473);
+  assert.ok(d.ageDays > 4);
+  assert.equal(decideCatchupStaleBuyBack(b, { 2: 42000, 3: 29000 }, rule, Date.parse("2026-12-15T13:00:00Z")), null); // both cost > 1,000
+  assert.equal(decideCatchupStaleBuyBack(b, back, { staleDays: 0, staleMaxLossEtn: 1000 }, Date.parse("2026-12-15T13:00:00Z")), null); // off
+  applyCatchupBuyBack(b, 3, { usdSpent: 27.82, etnBought: 30200 });
+  assert.equal(Math.round(b.gainEtn), -473);
+  assert.equal(openSellEtn(b), 44327);
 });

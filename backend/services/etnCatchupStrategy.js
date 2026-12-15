@@ -34,6 +34,8 @@ export const CATCHUP_DEFAULTS = {
   reentryMinutes: 15, // at most one new buy per this many minutes
   maxSpreadPct: 2, // ignore KuCoin's price when its bid/ask spread is wider than this (thin book)
   maxSellEtn: 40000, // sell side: the most ETN out in open sell-first lots at once
+  staleDays: 3, // sell side: a lot open this long may close early...
+  staleMaxLossEtn: 1000, // ...if buying back costs at most this many ETN (frees the sell cap)
 };
 
 const isSellFirst = (lot) => lot.kind === "sellFirst";
@@ -127,6 +129,28 @@ export function decideCatchupBuyBack(book, etnBack, cfg = CATCHUP_DEFAULTS) {
     if (!(back > 0)) continue;
     const gain = back - lot.etn;
     if (gain >= (lot.etn * cfg.minGainPct) / 100 && (!best || gain > best.gainEtn)) best = { lotId: lot.id, stable: lot.stable, usd: lot.usd, etnBack: back, gainEtn: gain };
+  }
+  return best;
+}
+
+/**
+ * A stale sell-first lot to close early, or null. A sell-first lot holds dollars and counts against
+ * the sell cap (maxSellEtn) until it's bought back, so one stuck there blocks new sell-first lots. Once
+ * a lot has been open at least staleDays and buying back now costs at most staleMaxLossEtn ETN (fewer
+ * ETN back than were sold), close it to free the cap — the cheapest such lot first. Buy-first lots are
+ * never closed this way (freeing their dollars would mean selling far more ETN than they bought).
+ * etnBack[lotId] = ETN its dollars would buy now. staleDays <= 0 turns it off.
+ */
+export function decideCatchupStaleBuyBack(book, etnBack, { staleDays = 0, staleMaxLossEtn = 0 } = {}, now = Date.now()) {
+  if (!(staleDays > 0)) return null;
+  let best = null;
+  for (const lot of book.lots.filter(isSellFirst)) {
+    const back = etnBack[lot.id];
+    const opened = Date.parse(lot.openedAt || "");
+    if (!(back > 0) || !Number.isFinite(opened)) continue;
+    const ageDays = (now - opened) / 86400000;
+    const gain = back - lot.etn;
+    if (ageDays >= staleDays && gain >= -staleMaxLossEtn && (!best || gain > best.gainEtn)) best = { lotId: lot.id, stable: lot.stable, usd: lot.usd, etnBack: back, gainEtn: gain, ageDays };
   }
   return best;
 }

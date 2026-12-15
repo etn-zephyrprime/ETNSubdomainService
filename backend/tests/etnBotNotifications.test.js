@@ -40,3 +40,12 @@ test("market opportunity Telegram alerts share a persistent one-hour cooldown", 
   assert.equal(claimEtnBotOpportunityNotification(state, start + 60 * 60 * 1000 - 1), false);
   assert.equal(claimEtnBotOpportunityNotification(state, start + 60 * 60 * 1000), true);
 });
+
+test("notifications add profit not yet taken once some profit has been taken out", () => {
+  const state = { realizedGainEtn: 94075, profitTakenEtn: 90000 };
+  const msg = formatEtnBotNotification("Trade completed", "live", state);
+  assert.match(msg, /Realized ETN accrued: \+94,075 ETN/);
+  assert.match(msg, /Profit not yet taken \(after 90,000 ETN taken out\): \+4,075 ETN/);
+  assert.doesNotMatch(formatEtnBotNotification("x", "live", { realizedGainEtn: 5 }), /not yet taken/);
+  assert.doesNotMatch(formatEtnBotNotification("x", "opportunity", state), /not yet taken/);
+});
