@@ -60,9 +60,9 @@ export const TEAM_WALLET_ADDRESSES = [
   "0xB62d61E4077dD40d3a152E60F9f678860bAf026F",
   "0xC25CfD4901aA9b43ab81A57b423fd5D17ace9545", // added 2026-09-25 — suspected, not SEAS-verified yet
   "0x3CFa6D6E7e1216393C2cb9393Bc0f411492E33e9", // added 2026-10-19 — confirmed team wallet by the owner
-  "0xabb956edE41EfacBC86f5709962e6fC3F6D63d2f", // added 2026-12-11 — suspected, not SEAS-verified yet
-  "0x0e8519D89947f2a6113Ae3bbaB88A7679BA42932", // added 2026-12-11 — suspected, not SEAS-verified yet
-  "0xaeB81b6F7DDd5C6071c44B29D406FA087FcdEa42", // added 2026-12-11 — suspected, not SEAS-verified yet
+  "0xabb956edE41EfacBC86f5709962e6fC3F6D63d2f", // added 2026-12-11 — large migration (200M+ ETN)
+  "0x0e8519D89947f2a6113Ae3bbaB88A7679BA42932", // added 2026-12-11 — large migration (200M+ ETN)
+  "0xaeB81b6F7DDd5C6071c44B29D406FA087FcdEa42", // added 2026-12-11 — large migration (200M+ ETN)
   "0xC6907630683b548C07A831F51D17bFE83E9dB72E", // added 2026-12-15 — large migration (200M+ ETN)
   "0xE8E0cDd75d9280e26d5728238fF2814BB44f680a", // added 2026-12-15 — large migration (200M+ ETN)
   "0x20EdA8BB5ba7F2fD31Bec4f6f147Dd4eD6878FB5", // added 2026-12-15 — large migration (200M+ ETN)
