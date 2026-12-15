@@ -29,7 +29,8 @@ async function sweepToken(ctx, payToken) {
   const { escrow, owed, unrecorded, amount: sweepable } = safe;
 
   const minSweepWei = ethers.parseEther(MIN_SWEEP_ETN);
-  if (sweepable < minSweepWei) {
+  // <= 0n as well: with ARGUS_V2_SWEEP_MIN_ETN=0 a zero sweep used to be sent and revert ("Nothing to split").
+  if (sweepable <= 0n || sweepable < minSweepWei) {
     console.log(`⏭️  [ArgusV2] sweep of ${payToken}: ${formatTokenAmount(sweepable, payToken, coreToken)} sweepable (escrow ${formatTokenAmount(escrow, payToken, coreToken)}, owed ${formatTokenAmount(owed, payToken, coreToken)}${unrecorded > 0n ? `, incl. ${formatTokenAmount(unrecorded, payToken, coreToken)} not yet recorded` : ""}) — below ${MIN_SWEEP_ETN} minimum, skipping`);
     return;
   }

@@ -56,6 +56,16 @@ export const TAX_SCHEDULE = [
   { supplyPct: 50, totalSupply: 500_000, buyTaxPct: 0, sellTaxPct: 2.0 },
 ];
 
+/** CORE's current sell tax in bps for a given totalSupply (whole CORE): the tier of the lowest
+ * threshold supply has reached. Pure — callers read totalSupply() themselves. */
+export function sellTaxBpsForSupply(totalSupplyWholeCore) {
+  let pct = TAX_SCHEDULE[0].sellTaxPct;
+  for (const entry of TAX_SCHEDULE) {
+    if (totalSupplyWholeCore <= entry.totalSupply) pct = entry.sellTaxPct;
+  }
+  return BigInt(Math.round(pct * 100));
+}
+
 async function resolveDeployBlock(tokenAddress) {
   try {
     const addr = await fetchBlockscoutJson(`/addresses/${tokenAddress}`);

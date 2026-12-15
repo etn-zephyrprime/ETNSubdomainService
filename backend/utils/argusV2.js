@@ -9,6 +9,10 @@ import { ethers } from "ethers";
 import { queryLogsChunked } from "./premiumSubscriptionWatcher.js";
 import { getPremiumSubscriptionWatcherState } from "../state/premiumSubscriptionWatcherState.js";
 import { getTotalPnlEscrowOwed, NATIVE_TOKEN } from "../db/statementRequests.js";
+import { sellTaxBpsForSupply } from "../services/coreTaxScheduleService.js";
+
+// ElectroSwap QuoterV2 (same default as etnAccumulatorBot.js), for routes with a V3 final hop.
+const V3_QUOTER = process.env.ELECTROSWAP_V3_QUOTER_ADDRESS || "0xba3CAfCc197E71b9d114E515E75c037dA09A6312";
 
 export const ARGUS_V2_ADDRESS = (process.env.ARGUS_V2_ADDRESS || "").toLowerCase();
 export const ARGUS_V2_DEPLOY_BLOCK = process.env.ARGUS_V2_DEPLOY_BLOCK ? parseInt(process.env.ARGUS_V2_DEPLOY_BLOCK, 10) : 0;
@@ -32,6 +36,8 @@ export const ARGUS_V2_ABI = [
   "function burnTokenList(uint256) view returns (address)",
   "function burnTokens(address) view returns (uint16 bps, uint8 method)",
   "function getSwapPath(address payToken, address burnToken) view returns (address[])",
+  // Added by the V3-route upgrade (PlanetZephyros PR #35). Reverts on the pre-upgrade implementation.
+  "function getSwapRoute(address payToken, address burnToken) view returns (address[] v2Path, uint24 v3Fee, address v3TokenIn)",
   "function escrowed(address) view returns (uint256)",
   "function pendingBurn(address payToken, address burnToken) view returns (uint256)",
   "function executeSplitForPeriod(address payToken, uint256 amount, uint256[] minOuts, uint256 deadline)",
@@ -49,6 +55,42 @@ const ROUTER_ABI = [
   "function WETH() view returns (address)",
   "function getAmountsOut(uint256 amountIn, address[] path) view returns (uint256[])",
 ];
+const QUOTER_ABI = [
+  "function quoteExactInputSingle((address tokenIn, address tokenOut, uint256 amountIn, uint24 fee, uint160 sqrtPriceLimitX96) params) returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)",
+];
+const TOTAL_SUPPLY_ABI = ["function totalSupply() view returns (uint256)"];
+
+/** Chain access used by quoteSliceMinOut, injectable so tests can run without an RPC. */
+export function defaultQuoteDeps(provider) {
+  return {
+    async v2AmountsOut(routerAddress, amountIn, path) {
+      return new ethers.Contract(routerAddress, ROUTER_ABI, provider).getAmountsOut(amountIn, path);
+    },
+    async v3AmountOut({ tokenIn, tokenOut, amountIn, fee }) {
+      const quoter = new ethers.Contract(V3_QUOTER, QUOTER_ABI, provider);
+      const [amountOut] = await quoter.quoteExactInputSingle.staticCall({ tokenIn, tokenOut, amountIn, fee, sqrtPriceLimitX96: 0 });
+      return amountOut;
+    },
+    async coreSellTaxBps(coreToken) {
+      const supply = await new ethers.Contract(coreToken, TOTAL_SUPPLY_ABI, provider).totalSupply();
+      return sellTaxBpsForSupply(Number(ethers.formatEther(supply)));
+    },
+  };
+}
+
+/** The contract's route for payToken -> burnToken as plain (unfrozen) values. Uses getSwapRoute when the
+ * V3-route upgrade is live, else falls back to getSwapPath as a V2-only route. ethers returns frozen
+ * Result arrays, and passing one straight into another contract call throws "Cannot assign to read only
+ * property '0'", so the path is always copied. */
+export async function readSwapRoute(v2, payToken, burnToken) {
+  try {
+    const [v2Path, v3Fee, v3TokenIn] = await v2.getSwapRoute(payToken, burnToken);
+    return { v2Path: [...v2Path], v3Fee: Number(v3Fee), v3TokenIn };
+  } catch (err) {
+    if (err?.code !== "CALL_EXCEPTION" && err?.code !== "BAD_DATA") throw err;
+    return { v2Path: [...(await v2.getSwapPath(payToken, burnToken))], v3Fee: 0, v3TokenIn: null };
+  }
+}
 
 export function isArgusV2Request(request) {
   return !!ARGUS_V2_ADDRESS && request.contract_address === ARGUS_V2_ADDRESS;
@@ -85,15 +127,34 @@ export async function readBurnTokens(v2) {
   return tokens;
 }
 
-/** minOut for a single swap slice of `amountIn` from payToken into burnToken along the configured route.
- * Returns null when no route is configured, so the caller can leave that slice pending instead. */
-export async function quoteSliceMinOut(v2, provider, payToken, burnToken, amountIn, slippageBps = 500n) {
-  const path = await v2.getSwapPath(payToken, burnToken);
-  if (path.length < 2) return null;
-  const routerAddress = await v2.swapRouter();
-  const router = new ethers.Contract(routerAddress, ROUTER_ABI, provider);
-  const amounts = await router.getAmountsOut(amountIn, path);
-  const out = (amounts[amounts.length - 1] * (BPS - BigInt(slippageBps))) / BPS;
+/** minOut for a single swap slice of `amountIn` from payToken into burnToken along the configured route:
+ * an optional V2 prefix (quoted with getAmountsOut) then, when v3Fee is set, a V3 hop (quoted with
+ * QuoterV2). getAmountsOut ignores transfer taxes, so when the V2 prefix sells CORE the input is first
+ * reduced by CORE's current sell tax. sellTaxBpsForSupply errs high by up to one tier: on 2026-12-15 at
+ * 808.8k supply it returns 7.2% while a mainnet-fork split was charged 6.8% (output 93.2% of the untaxed
+ * quote). Over-estimating only loosens minOut by ~0.4%; under-estimating would fail slices, so this is
+ * the safe side. Returns null when no route is configured, so the caller can leave that slice pending. */
+export async function quoteSliceMinOut(v2, provider, payToken, burnToken, amountIn, slippageBps = 500n, deps = defaultQuoteDeps(provider)) {
+  const { v2Path, v3Fee, v3TokenIn } = await readSwapRoute(v2, payToken, burnToken);
+  const hasV2 = v2Path.length >= 2;
+  if (!hasV2 && !v3Fee) return null;
+
+  let out = amountIn;
+  if (hasV2) {
+    const coreToken = await v2.coreToken();
+    if (coreToken && v2Path[0].toLowerCase() === coreToken.toLowerCase()) {
+      const taxBps = await deps.coreSellTaxBps(coreToken);
+      out = (out * (BPS - taxBps)) / BPS;
+    }
+    const amounts = await deps.v2AmountsOut(await v2.swapRouter(), out, v2Path);
+    out = amounts[amounts.length - 1];
+  }
+  if (v3Fee) {
+    if (!v3TokenIn || v3TokenIn === ethers.ZeroAddress) return null;
+    out = await deps.v3AmountOut({ tokenIn: v3TokenIn, tokenOut: burnToken, amountIn: out, fee: v3Fee });
+  }
+
+  out = (out * (BPS - BigInt(slippageBps))) / BPS;
   return out > 0n ? out : 1n;
 }
 
@@ -101,7 +162,7 @@ export async function quoteSliceMinOut(v2, provider, payToken, burnToken, amount
  * (pay token == burn token) get 1, which the contract ignores. A slice with no configured route also
  * gets 1, so the contract leaves it pending rather than swapping blindly. Throws if the router can't
  * quote a route, so the caller skips the split this tick instead of executing with a guess. */
-export async function quoteMinOuts(v2, provider, payToken, amount, slippageBps = 500n) {
+export async function quoteMinOuts(v2, provider, payToken, amount, slippageBps = 500n, deps = defaultQuoteDeps(provider)) {
   const [devShareBps, burns] = await Promise.all([v2.devShareBps(), readBurnTokens(v2)]);
   const { slices } = computeSplitSlices(amount, devShareBps, burns.map((b) => b.bps));
 
@@ -112,7 +173,7 @@ export async function quoteMinOuts(v2, provider, payToken, amount, slippageBps =
       minOuts.push(1n);
       continue;
     }
-    const out = await quoteSliceMinOut(v2, provider, payToken, burn.token, slices[i], slippageBps);
+    const out = await quoteSliceMinOut(v2, provider, payToken, burn.token, slices[i], slippageBps, deps);
     minOuts.push(out ?? 1n);
   }
   return minOuts;
