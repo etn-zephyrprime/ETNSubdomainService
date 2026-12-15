@@ -35,7 +35,13 @@ const args = new Set(process.argv.slice(2));
 const DRY_RUN = args.has("--dry-run");
 const TRUNCATE = args.has("--truncate");
 const VERIFY_ONLY = args.has("--verify");
-const FETCH_ROWS = 2000;
+// Rows per FETCH adapt to row size: start small, then aim for ~FETCH_TARGET_BYTES per round-trip, so a
+// table of wide JSONB rows (app_scans) never pulls tens of MB in one go (a Supabase pooler connection
+// was dropped mid-copy exactly there), while narrow tables still move in big batches.
+const FETCH_START_ROWS = 200;
+const FETCH_MIN_ROWS = 20;
+const FETCH_MAX_ROWS = 5000;
+const FETCH_TARGET_BYTES = 4 * 1024 * 1024;
 const MAX_PARAMS_PER_INSERT = 30000; // under node-postgres's ~32768 bind-parameter bug (see pool.js chunkArray)
 
 const q = (ident) => `"${String(ident).replace(/"/g, '""')}"`;
@@ -44,7 +50,9 @@ function makePool(envName) {
   const url = process.env[envName];
   if (!url) throw new Error(`${envName} not set.`);
   // DATABASE_SSL is the backend's own override; ignore it here so each side is detected from its host.
-  return new pg.Pool({ connectionString: url, ssl: sslOptionFor(url, undefined), max: 2 });
+  const pool = new pg.Pool({ connectionString: url, ssl: sslOptionFor(url, undefined), max: 2 });
+  pool.on("error", (err) => console.error(`⚠️  ${envName} idle connection error: ${err.message}`));
+  return pool;
 }
 
 const hostOf = (url) => {
@@ -175,12 +183,21 @@ async function copyTable(sourceClient, target, { table, columns, hasIdentity }) 
 
   await sourceClient.query(`DECLARE ${q(cursor)} NO SCROLL CURSOR FOR SELECT ${selectList} FROM public.${q(table)}`);
   const targetClient = await target.connect();
+  // A dropped connection on a checked-out client is emitted as 'error' on the client, and with no
+  // listener that crashes the process. The in-flight query rejects anyway and is reported below.
+  targetClient.on("error", () => {});
   let copied = 0;
+  let fetchRows = FETCH_START_ROWS;
+  let lastProgress = 0;
   try {
     await targetClient.query("BEGIN");
     for (;;) {
-      const { rows } = await sourceClient.query({ text: `FETCH ${FETCH_ROWS} FROM ${q(cursor)}`, rowMode: "array" });
+      const { rows } = await sourceClient.query({ text: `FETCH ${fetchRows} FROM ${q(cursor)}`, rowMode: "array" });
       if (rows.length === 0) break;
+      let bytes = 0;
+      for (const row of rows) for (const v of row) if (v) bytes += v.length;
+      const perRow = Math.max(1, bytes / rows.length);
+      fetchRows = Math.min(FETCH_MAX_ROWS, Math.max(FETCH_MIN_ROWS, Math.floor(FETCH_TARGET_BYTES / perRow)));
       for (const chunk of chunkArray(rows, rowsPerInsert)) {
         const params = [];
         const tuples = chunk.map((row) => {
@@ -193,7 +210,7 @@ async function copyTable(sourceClient, target, { table, columns, hasIdentity }) 
         await targetClient.query(`INSERT INTO public.${q(table)} (${insertCols})${overriding} VALUES ${tuples.join(", ")}`, params);
       }
       copied += rows.length;
-      if (copied >= 20000 && copied % 20000 < FETCH_ROWS) process.stdout.write(`   ${table}: ${copied} rows...\r`);
+      if (copied - lastProgress >= 20000 && (lastProgress = copied)) process.stdout.write(`   ${table}: ${copied} rows...\r`);
     }
     await targetClient.query("COMMIT");
   } catch (err) {
@@ -269,6 +286,7 @@ async function main() {
     }
 
     const sourceClient = await source.connect();
+    sourceClient.on("error", () => {}); // see copyTable: the failing query reports the error
     const started = Date.now();
     try {
       await sourceClient.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
