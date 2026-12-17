@@ -858,8 +858,14 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
       if (!v.configured() || isOff(sweepOff, venue, `the ${v.name} sweep`)) continue;
       const have = (await v.balances().catch(() => null))?.ETN;
       if (!(have > 0)) continue;
-      const rules = venue === "kucoin" ? await getWithdrawRules("ETN", "etnevm") : await htxWithdrawRules("ETN", "etn1");
-      if (!rules.enabled) continue;
+      // Nothing over the float: done, without looking up the withdrawal rules (a public call that can time out).
+      if (!sweepAmount(have, cfg.sweep[venue], 0)) continue;
+      // A read-only lookup failing (a timeout, a 5xx) is just tried again next run — not worth an alert.
+      const rules = await (venue === "kucoin" ? getWithdrawRules("ETN", "etnevm") : htxWithdrawRules("ETN", "etn1")).catch((err) => {
+        console.warn(`⚠️  ETN bot: sweep skipped for ${v.name} this run — couldn't read its ETN withdrawal rules (${err.message})`);
+        return null;
+      });
+      if (!rules?.enabled) continue;
       const amount = sweepAmount(have, cfg.sweep[venue], rules.min);
       if (!amount) continue;
       try {
@@ -877,7 +883,15 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
             throw err;
           }
         } else {
-          await htxWithdraw({ currency: "ETN", address: wallet.address, amount, chain: "etn1", fee: rules.fee });
+          await htxWithdraw({ currency: "ETN", address: wallet.address, amount, chain: "etn1", fee: rules.fee }).catch(async (err) => {
+            // A timeout leaves it unknown whether HTX took the request. HTX takes the ETN out of the spot
+            // balance as soon as it does, so if the balance has dropped by the amount, book it as sent.
+            if (!/timeout|aborted/i.test(err.message)) throw err;
+            await new Promise((r) => setTimeout(r, 5000));
+            const after = (await htxBalances().catch(() => null))?.ETN;
+            if (!(after <= have - amount + 1)) throw new Error(`${err.message} (HTX withdrawal of ${fmtEtn(amount)} ETN — its balance shows it didn't go through)`);
+            console.warn(`⚠️  ETN bot: HTX withdrawal request timed out, but the balance fell ${fmtEtn(have)} -> ${fmtEtn(after)} ETN — booking it as sent`);
+          });
         }
       } catch (err) {
         if (/400007|permission|withdraw.*(not|disabled)|api-not-support|forbidden/i.test(err.message)) {
