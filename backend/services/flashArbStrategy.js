@@ -204,12 +204,13 @@ export function freshFlashBook() {
 /** Records a settled send (outcome "won" | "stale" | "failed") or a paper opportunity ("paper"). */
 export function applyFlashTrade(book, t) {
   const day = (t.at || new Date().toISOString()).slice(0, 10);
-  const d = (book.byDay[day] = book.byDay[day] || { won: 0, lost: 0, netEtn: 0, gasEtn: 0, lossGasEtn: 0, paperEtn: 0 });
+  const d = (book.byDay[day] = book.byDay[day] || { won: 0, lost: 0, netEtn: 0, gasEtn: 0, lossGasEtn: 0, paperEtn: 0, paperCount: 0 });
   const tot = book.totals;
   if (t.outcome === "paper") {
     tot.paperOpportunities++;
     tot.paperEtn += t.netEtn || 0;
     d.paperEtn += t.netEtn || 0;
+    d.paperCount = (d.paperCount || 0) + 1;
   } else {
     tot.sent++;
     const gas = t.gasEtn || 0;

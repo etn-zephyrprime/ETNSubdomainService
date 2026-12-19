@@ -12,6 +12,7 @@ import { summarize, botEtnInventory, totalAccruedEtn } from "./etnAccumulatorStr
 import { catchupContributedEtn } from "./etnCatchupStrategy.js";
 import { VENUES } from "./cexVenues.js";
 import { getBalances as kucoinBalances } from "../utils/kucoinClient.js";
+import { getFlashArbSection } from "./flashArbReport.js";
 
 // Wallets allowed to see the bot (ETN_BOT_VIEWERS, comma-separated; defaults to the owner's two).
 export { botViewers };
@@ -32,7 +33,19 @@ export async function getBotReport() {
 
 async function buildReport() {
   const cfg = readConfig();
-  return buildReportFrom(await getBotState(cfg.mode), cfg);
+  const [report, flashArb] = await Promise.all([buildReportFrom(await getBotState(cfg.mode), cfg), getFlashArbSection().catch((err) => ({ error: err.message }))]);
+  return withFlashArb(report, flashArb);
+}
+
+/** Adds the flash-arb bot's own section, and its live wins to the activity feed (exported for testing). */
+export function withFlashArb(report, flashArb) {
+  if (!flashArb || (!flashArb.enabled && !flashArb.totals && !flashArb.error)) return report;
+  const out = { ...report, flashArb };
+  if (Array.isArray(report.activity) && flashArb.mode === "live") {
+    const wins = (flashArb.recent || []).filter((t) => t.outcome === "won").map((t) => ({ at: t.at, kind: "Flash arb", text: `${t.route}: ${Math.round(t.sizeEtn).toLocaleString("en-US")} ETN borrowed (paid to the arb recipient)`, gainEtn: t.netEtn }));
+    out.activity = [...report.activity, ...wins].sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, 40);
+  }
+  return out;
 }
 
 /** The report for a given saved state (exported for testing). */
