@@ -5,6 +5,7 @@ import DashboardButton from "./DashboardButton.jsx";
 import DashboardPanel from "./DashboardPanel.jsx";
 import { useEtnBot } from "../../hooks/useEtnBot.js";
 import EtnBotBalanceChart from "./EtnBotBalanceChart.jsx";
+import EtnBotFlashArb from "./EtnBotFlashArb.jsx";
 import { EXPLORER_BASE_URL } from "../../../config.js";
 import { green, gold, orange, blue, error as errorColor, muted, mutedLight, border, panel2, monoFont } from "../../theme.js";
 
@@ -82,7 +83,10 @@ export default function CoreTierEtnBot({ wallet, getAuthParams, initialReport = 
       ) : !r ? (
         <div style={{ fontSize: 12, color: mutedLight }}>Loading the bot's books…</div>
       ) : r.empty ? (
-        <div style={{ fontSize: 12, color: mutedLight }}>No {r.mode} books yet — the bot hasn't run in {r.mode} mode.</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div style={{ fontSize: 12, color: mutedLight }}>No {r.mode} books yet — the bot hasn't run in {r.mode} mode.</div>
+          <EtnBotFlashArb f={r.flashArb} />
+        </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           {r.issues.length > 0 && (
@@ -118,7 +122,7 @@ export default function CoreTierEtnBot({ wallet, getAuthParams, initialReport = 
           </div>
 
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            {Object.entries({ Hedging: r.switches.hedging, "CEX arb": r.switches.cexArb, Sweep: r.switches.sweep, "Round trip": r.switches.roundTrip, "Catch-up": r.switches.catchup, Gap: r.switches.gap, Triangles: r.switches.triangles }).map(([k, v]) => (
+            {Object.entries({ Hedging: r.switches.hedging, "CEX arb": r.switches.cexArb, Sweep: r.switches.sweep, "Round trip": r.switches.roundTrip, "Catch-up": r.switches.catchup, Gap: r.switches.gap, Triangles: r.switches.triangles, ...(r.flashArb?.enabled ? { "Flash arb": r.flashArb.mode } : {}) }).map(([k, v]) => (
               <span key={k} style={{ padding: "4px 10px", borderRadius: 20, border: `1px solid ${switchColor(v)}`, color: switchColor(v), fontFamily: monoFont, fontSize: 11, fontWeight: 700 }}>
                 {k}: {v}
               </span>
@@ -144,6 +148,8 @@ export default function CoreTierEtnBot({ wallet, getAuthParams, initialReport = 
               </div>
             )}
           </div>
+
+          <EtnBotFlashArb f={r.flashArb} />
 
           <EtnBotBalanceChart wallet={wallet} getAuthParams={getAuthParams} />
 

@@ -219,7 +219,7 @@ test("bot: does nothing while prices are fair, then prices, refines and (paper) 
   const chain = fakeChain(() => states, { profitFor: (route, a) => (lc(route[0].pool) === lc(v2.pool) ? curve(a) : 0n) });
   const store = memStore();
   const cfg = { ...readFlashArbConfig(), mode: "paper" };
-  const bot = createFlashArbBot({ chain, cfg, store, log: () => {} });
+  const bot = createFlashArbBot({ chain, cfg, store, log: () => {}, alert: { wallets: () => [], chatIdFor: async () => null, send: async () => {} } });
 
   assert.equal((await bot.poll()).skipped, "no edge");
   assert.equal((await bot.poll()).skipped, "same block");
@@ -255,7 +255,7 @@ test("bot (live): sends with the state guard, expiry and bid, then books the win
   });
   const store = memStore();
   const cfg = { ...readFlashArbConfig(), mode: "live" };
-  const bot = createFlashArbBot({ chain, cfg, store, log: () => {} });
+  const bot = createFlashArbBot({ chain, cfg, store, log: () => {}, alert: { wallets: () => [], chatIdFor: async () => null, send: async () => {} } });
   chain.setBlock(199);
   await bot.poll();
   states = skewed;
@@ -284,7 +284,7 @@ test("bot (live): a cheap revert is booked as a lost race, and the daily gas-los
   });
   const store = memStore();
   const cfg = { ...readFlashArbConfig(), mode: "live", maxGasLossEtnPerDay: 100 };
-  const bot = createFlashArbBot({ chain, cfg, store, log: () => {} });
+  const bot = createFlashArbBot({ chain, cfg, store, log: () => {}, alert: { wallets: () => [], chatIdFor: async () => null, send: async () => {} } });
   const outcomes = [];
   for (let b = 300; b < 306; b++) {
     tick++;

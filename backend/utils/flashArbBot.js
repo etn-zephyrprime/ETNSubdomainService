@@ -39,6 +39,9 @@ import {
   freshFlashBook,
   applyFlashTrade,
 } from "../services/flashArbStrategy.js";
+import { formatTrade, formatFailure, formatGasCap, formatLowGas, formatDailySummary } from "../services/flashArbNotifications.js";
+import { etnBotAlertWallets } from "../services/etnBotNotifications.js";
+import { getNotisLinkedChatId, sendNotisDirectMessage } from "./notisLinkRouter.js";
 
 const HOP = "(address pool, address tokenIn, address tokenOut, uint8 kind, uint16 v2FeeBps)";
 export const FLASH_ARB_ABI = [
@@ -84,6 +87,14 @@ export function readFlashArbConfig() {
     maxGasLossEtnPerDay: num("ETN_BOT_ARB_MAX_GAS_LOSS_ETN_PER_DAY", 300),
     gasReserveEtn: num("ETN_BOT_ARB_GAS_RESERVE_ETN", 20),
     receiptTimeoutMs: num("ETN_BOT_ARB_RECEIPT_TIMEOUT_MS", 30000),
+    // Telegram (DMs to the ETN bot's alert wallets, ETN_BOT_ALERT_WALLETS): wins / paper opportunities of at
+    // least alertMinEtn net, a loop that reverted expensively, the daily gas-loss cap, the executor wallet
+    // running low, and a daily summary just after 00:00 UTC. ETN_BOT_ARB_TELEGRAM=false turns them off.
+    telegram: process.env.ETN_BOT_ARB_TELEGRAM !== "false",
+    alertMinEtn: num("ETN_BOT_ARB_ALERT_MIN_ETN", 10),
+    lowGasEtn: num("ETN_BOT_ARB_LOW_GAS_ETN", 100),
+    lowGasEveryMs: num("ETN_BOT_ARB_LOW_GAS_EVERY_HOURS", 6) * 3600000,
+    healthMs: num("ETN_BOT_ARB_HEALTH_MIN", 10) * 60000,
   };
 }
 
@@ -113,6 +124,7 @@ export function ethersChain({ provider, wallet, contract }) {
       const r = await reader.quoteBatch.staticCall(routes, amounts, { blockTag });
       return { profits: r.profits.map((a) => [...a]), gas: r.gasUsed.map((a) => [...a]) };
     },
+    executorAddress: wallet?.address || null,
     async balanceEtn() {
       return wallet ? Number(ethers.formatEther(await provider.getBalance(wallet.address))) : 0;
     },
@@ -155,6 +167,8 @@ export function ethersChain({ provider, wallet, contract }) {
   };
 }
 
+const DEFAULT_ALERT = { wallets: () => etnBotAlertWallets(), chatIdFor: getNotisLinkedChatId, send: sendNotisDirectMessage };
+
 const DEFAULT_STORE = {
   get: getFlashArbState,
   set: setFlashArbState,
@@ -162,7 +176,7 @@ const DEFAULT_STORE = {
   releaseLease: (owner) => releaseBotLease(owner, FLASH_ARB_LEASE_KEY),
 };
 
-export function createFlashArbBot({ chain, cfg, store = DEFAULT_STORE, owner = `${process.env.RENDER_INSTANCE_ID || os.hostname()}:${process.pid}`, log = console.log }) {
+export function createFlashArbBot({ chain, cfg, store = DEFAULT_STORE, owner = `${process.env.RENDER_INSTANCE_ID || os.hostname()}:${process.pid}`, log = console.log, alert = DEFAULT_ALERT }) {
   const routes = enumerateRoutes(ARB_POOLS, { maxHops: cfg.maxHops });
   const grid = sizeGrid(cfg.minSizeEtn, cfg.maxSizeEtn, cfg.gridSteps);
   let book = null;
@@ -198,6 +212,29 @@ export function createFlashArbBot({ chain, cfg, store = DEFAULT_STORE, owner = `
       log(`⚠️  Flash arb: lease check failed (${err.message}) — not sending until it works`);
     }
     return haveLease;
+  }
+
+  // Telegram: only the lease holder sends (two instances overlap during a deploy), one message at a time.
+  let alertQueue = Promise.resolve();
+  let lowGasAlertAt = 0;
+  let capAlertDay = null;
+  function notify(text) {
+    if (!cfg.telegram) return alertQueue;
+    alertQueue = alertQueue
+      .then(async () => {
+        if (!(await holdLease())) return;
+        for (const address of alert.wallets()) {
+          const chatId = await alert.chatIdFor(address).catch(() => null);
+          if (chatId != null) await alert.send(chatId, text).catch((err) => log(`⚠️  Flash arb: Telegram to ${address} failed: ${err.message}`));
+        }
+      })
+      .catch((err) => log(`⚠️  Flash arb: Telegram alert failed: ${err.message}`));
+    return alertQueue;
+  }
+  async function lowGas(balanceEtn) {
+    if (Date.now() - lowGasAlertAt < cfg.lowGasEveryMs || !chain.executorAddress) return;
+    lowGasAlertAt = Date.now();
+    await notify(formatLowGas(chain.executorAddress, balanceEtn, cfg.lowGasEtn, cfg.mode));
   }
 
   const toWei = (etn) => ethers.parseEther(String(etn));
@@ -262,16 +299,25 @@ export function createFlashArbBot({ chain, cfg, store = DEFAULT_STORE, owner = `
         applyFlashTrade(book, { ...base, outcome: "paper" });
         log(`⚡ Flash arb (paper) block ${blockNumber}: ${pick.route.name} ${fmt(pick.sizeEtn, 0)} ETN -> +${fmt(pick.profitEtn)} ETN, bid ${fmt(pick.priorityGwei, 0)} gwei (~${fmt(pick.gasCostEtn)} ETN gas), net +${fmt(pick.netEtn)}`);
         await save();
+        if (pick.netEtn >= cfg.alertMinEtn) notify(formatTrade(base, book.totals, "paper"));
         return { action: "paper", pick };
       }
 
       // Live.
       const day = at.slice(0, 10);
       const lostToday = book.byDay[day]?.lossGasEtn || 0;
-      if (lostToday >= cfg.maxGasLossEtnPerDay) return { skipped: "daily gas-loss cap", lostToday };
+      if (lostToday >= cfg.maxGasLossEtnPerDay) {
+        if (capAlertDay !== day) {
+          capAlertDay = day;
+          notify(formatGasCap(lostToday, cfg.maxGasLossEtnPerDay, cfg.mode));
+        }
+        return { skipped: "daily gas-loss cap", lostToday };
+      }
       if (!(await holdLease())) return { skipped: "no lease" };
-      if ((await chain.balanceEtn()) < pick.gasCostEtn * cfg.gasLimitMargin + cfg.gasReserveEtn) {
+      const balance = await chain.balanceEtn();
+      if (balance < pick.gasCostEtn * cfg.gasLimitMargin + cfg.gasReserveEtn) {
         log(`⚠️  Flash arb: executor wallet too low on ETN for a ${fmt(pick.gasCostEtn)} ETN gas bid — top it up`);
+        lowGas(balance);
         return { skipped: "low gas balance" };
       }
 
@@ -300,13 +346,35 @@ export function createFlashArbBot({ chain, cfg, store = DEFAULT_STORE, owner = `
       const gasEtn = toEtn(rc.gasUsed * rc.gasPrice);
       const outcome = rc.status === 1 ? "won" : Number(rc.gasUsed) < CHEAP_REVERT_GAS ? "stale" : "failed";
       const profitEtn = rc.status === 1 ? toEtn(rc.profit) : 0;
-      applyFlashTrade(book, { ...base, outcome, txHash: sent.hash, profitEtn, gasEtn, netEtn: profitEtn - gasEtn, landedBlock: rc.blockNumber, position: rc.index });
+      const trade = { ...base, outcome, txHash: sent.hash, profitEtn, gasEtn, netEtn: profitEtn - gasEtn, landedBlock: rc.blockNumber, position: rc.index };
+      applyFlashTrade(book, trade);
       await save();
+      if (outcome === "won" && trade.netEtn >= cfg.alertMinEtn) notify(formatTrade(trade, book.totals, "live"));
+      if (outcome === "failed") notify(formatFailure(trade, "live"));
       const icon = outcome === "won" ? "✅" : outcome === "stale" ? "🏁" : "❌";
       log(`${icon} Flash arb ${outcome} ${pick.route.name} ${fmt(pick.sizeEtn, 0)} ETN: ${outcome === "won" ? `+${fmt(profitEtn)} ETN` : "reverted"}, gas ${fmt(gasEtn, 3)} ETN (block ${rc.blockNumber}, position ${rc.index}) — total net ${fmt(book.totals.netEtn)} ETN over ${book.totals.won}/${book.totals.sent} wins ${sent.hash}`);
       return { action: "sent", hash: sent.hash, outcome, profitEtn, gasEtn };
     } finally {
       busy = false;
+    }
+  }
+
+  /** Every cfg.healthMs: yesterday's summary once (just after 00:00 UTC), and the executor's gas balance (live). */
+  async function health(now = new Date()) {
+    await loadBook();
+    const today = now.toISOString().slice(0, 10);
+    if (!book.lastSummaryDay) {
+      book.lastSummaryDay = today; // first run: start summarising from tomorrow
+      await save();
+    } else if (book.lastSummaryDay < today && (await holdLease())) {
+      const yesterday = new Date(Date.parse(`${today}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
+      book.lastSummaryDay = today;
+      await save();
+      await notify(formatDailySummary(yesterday, book.byDay[yesterday], book.totals, cfg.mode));
+    }
+    if (cfg.mode === "live") {
+      const balance = await chain.balanceEtn().catch(() => null);
+      if (balance != null && balance < cfg.lowGasEtn) await lowGas(balance);
     }
   }
 
@@ -316,7 +384,7 @@ export function createFlashArbBot({ chain, cfg, store = DEFAULT_STORE, owner = `
     if (haveLease) await store.releaseLease(owner).catch(() => {});
   }
 
-  return { poll, stop, routes, grid, book: () => book };
+  return { poll, health, stop, routes, grid, book: () => book, alerts: () => alertQueue };
 }
 
 export async function startFlashArbBot() {
@@ -364,11 +432,14 @@ export async function startFlashArbBot() {
         if (errors++ % 60 === 0) console.log(`⚠️  Flash arb poll failed (${err.shortMessage || err.message})`);
       });
   }, cfg.pollMs);
+  const healthTimer = setInterval(() => bot.health().catch((err) => console.log(`⚠️  Flash arb health check failed (${err.message})`)), cfg.healthMs);
+  bot.health().catch(() => {});
   let stopping = false;
   const onStop = (sig) => {
     if (stopping) return;
     stopping = true;
     clearInterval(timer);
+    clearInterval(healthTimer);
     bot.stop().then(() => {
       console.log(`⚡ Flash-arb bot stopped (${sig})`);
       // Listening replaced Node's default exit. The accumulator bot (when on) exits once ITS lease is
