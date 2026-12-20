@@ -5,6 +5,10 @@
 // isn't already public, and Blockscout is already built to serve a public frontend at scale.
 export const BLOCKSCOUT_API_BASE =
   import.meta.env.VITE_BLOCKSCOUT_API_BASE || "https://blockexplorer.electroneum.com/api/v2";
+// Blockscout's separate stats microservice (per-day chart lines such as newAccounts), served from
+// the same explorer host. Its CORS allows the dashboard's origin.
+export const BLOCKSCOUT_STATS_API_BASE =
+  import.meta.env.VITE_BLOCKSCOUT_STATS_API_BASE || `${new URL(BLOCKSCOUT_API_BASE).origin}/stats-service/api/v1`;
 
 export const EXPLORER_BASE_URL =
   import.meta.env.VITE_EXPLORER_BASE_URL || "https://blockexplorer.electroneum.com";

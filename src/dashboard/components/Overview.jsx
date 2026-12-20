@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, AlertTriangle } from "lucide-react";
-import { green, orange, mutedLight, muted, panel2, border, error as errorColor } from "../theme.js";
+import { green, orange, mutedLight, muted, panel2, border, error as errorColor, monoFont } from "../theme.js";
 import TokenLogo from "./TokenLogo.jsx";
 import { useBlockscout } from "../hooks/useBlockscout.js";
 import { useDashboardStats, reconstructCumulativeTransactions, mergeDailyTransactionCounts } from "../hooks/useDashboardStats.js";
+import { dailyTransactionSeries, dailyStatsLineSeries } from "../utils/transactionSeries.js";
 import { useTvlHistory } from "../hooks/useTvlHistory.js";
 import { toDailyTvlSeries, summarizeTvl, tvlChangeOverDays } from "../utils/tvlSeries.js";
 import { snapshotChanges, validatorCountChange, formatChange } from "../utils/overviewChanges.js";
@@ -196,6 +197,43 @@ const METRICS = [
   { id: "tvl", label: "TVL", formatValue: formatUsdCompact },
 ];
 
+// Cumulative / Daily switch shown above the chart for Total Transactions and Total Addresses.
+function ChartModeToggle({ value, onChange }) {
+  const options = [
+    { id: "cumulative", label: "Cumulative" },
+    { id: "daily", label: "Daily" },
+  ];
+  return (
+    <div role="group" aria-label="Chart view" style={{ display: "inline-flex", border: `1px solid ${border}`, borderRadius: 4, overflow: "hidden", flexShrink: 0 }}>
+      {options.map((o) => {
+        const active = o.id === value;
+        return (
+          <button
+            key={o.id}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onChange(o.id)}
+            style={{
+              padding: "4px 10px",
+              fontFamily: monoFont,
+              fontSize: 10,
+              fontWeight: 700,
+              letterSpacing: 1,
+              textTransform: "uppercase",
+              border: "none",
+              background: active ? green : "transparent",
+              color: active ? "#000" : muted,
+              cursor: "pointer",
+            }}
+          >
+            {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const SEVEN_DAYS_HOURS = 7 * 24;
 // Require most of the 7-day window's hourly buckets to be present before showing the tile's
@@ -211,7 +249,7 @@ const TOP_TX_DEFAULT = 10;
 const TOP_TX_STEP = 10;
 
 export default function Overview({ onSelectAddress }) {
-  const { getStats, getTransactionsChart, getIndexingStatus, getTransactions, getBlocks } = useBlockscout();
+  const { getStats, getTransactionsChart, getIndexingStatus, getTransactions, getBlocks, getStatsLine } = useBlockscout();
   const { getSnapshots } = useDashboardStats();
   const { getStats: getPnlStats } = usePnlStats();
   const [coreBurned, setCoreBurned] = useState(null); // PnL Statements + Core Tier, from /api/pnl/stats
@@ -238,6 +276,30 @@ export default function Overview({ onSelectAddress }) {
   const [indexingStatus, setIndexingStatus] = useState(null);
   const [loadError, setLoadError] = useState(null);
   const [activeMetric, setActiveMetric] = useState("totalTx");
+  // Total Transactions and Total Addresses can show either the running total or per-day counts.
+  const [chartMode, setChartMode] = useState("cumulative"); // "cumulative" | "daily"
+  // Per-day lines from Blockscout's stats service (real history, a full 90 days): new addresses
+  // and transactions. Loaded on their own so a failure here never blanks the rest of the page.
+  // null = not loaded, [] = unavailable.
+  const [newAccountsLine, setNewAccountsLine] = useState(null);
+  const [newTxnsLine, setNewTxnsLine] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    const to = new Date();
+    const from = new Date(to);
+    from.setUTCDate(from.getUTCDate() - 91);
+    const range = [from.toISOString().slice(0, 10), to.toISOString().slice(0, 10)];
+    const load = (name, set) =>
+      getStatsLine(name, ...range)
+        .then((d) => { if (!cancelled) set(Array.isArray(d?.chart) ? d.chart : []); })
+        .catch((err) => {
+          console.error(`Failed to load daily ${name}:`, err);
+          if (!cancelled) set([]);
+        });
+    load("newAccounts", setNewAccountsLine);
+    load("newTxns", setNewTxnsLine);
+    return () => { cancelled = true; };
+  }, [getStatsLine]);
 
   // Recent Transactions paginates its own live, chronological view straight from Blockscout.
   const [transactions, setTransactions] = useState([]);
@@ -375,9 +437,15 @@ export default function Overview({ onSelectAddress }) {
     // Real daily counts, merged from Blockscout's own 31-day chart plus dailyBlockStatsCache.js's
     // independently-scanned extension further back — see mergeDailyTransactionCounts's own
     // comment. Grows from 31 real days toward a full 90 as that cache's backfill progresses.
+    const mergedDaily = txChart ? mergeDailyTransactionCounts(txChart.chart_data, dailyBlockStats) : [];
     const totalTx = stats && txChart
-      ? reconstructCumulativeTransactions(mergeDailyTransactionCounts(txChart.chart_data, dailyBlockStats), Number(stats.total_transactions))
+      ? reconstructCumulativeTransactions(mergedDaily, Number(stats.total_transactions))
       : [];
+    // Per-day counts so single-day spikes stand out: Blockscout's stats service has a full 90 days;
+    // if it's unavailable, fall back to the same daily counts the cumulative line is built from.
+    const statsTxDaily = dailyStatsLineSeries(newTxnsLine, 90);
+    const totalTxDaily = statsTxDaily.length > 0 ? statsTxDaily : dailyTransactionSeries(mergedDaily);
+    const totalAddressesDaily = dailyStatsLineSeries(newAccountsLine, 90);
     const totalAddresses = snapshots.map((s) => ({ label: s.timestamp, value: s.totalAddresses }));
     const avgBlockTime = snapshots.map((s) => ({ label: s.timestamp, value: s.averageBlockTimeMs / 1000 }));
     const gasPrice = snapshots.map((s) => ({ label: s.timestamp, value: s.gasPriceAverage }));
@@ -386,8 +454,8 @@ export default function Overview({ onSelectAddress }) {
     // toDailyTvlSeries).
     const tvl = toDailyTvlSeries(tvlPoints);
 
-    return { totalTx, totalAddresses, avgBlockTime, gasPrice, tvl };
-  }, [stats, txChart, snapshots, dailyBlockStats, tvlPoints]);
+    return { totalTx, totalTxDaily, totalAddresses, totalAddressesDaily, avgBlockTime, gasPrice, tvl };
+  }, [stats, txChart, snapshots, dailyBlockStats, tvlPoints, newAccountsLine, newTxnsLine]);
 
   const tvlSummary = useMemo(() => summarizeTvl(tvlPoints), [tvlPoints]);
 
@@ -507,7 +575,29 @@ export default function Overview({ onSelectAddress }) {
     validators: `Blocks produced per day, last 90 days — one line per validator, top 4 by blocks shown by default (toggle more below) — ${validatorRewardDaysTracked} day(s) of real data so far.`,
   };
 
-  const activeFormatValue = METRICS.find((m) => m.id === activeMetric).formatValue;
+  // Metrics with a Cumulative / Daily toggle, and the series + caption used in daily mode.
+  const DAILY_VIEWS = {
+    totalTx: {
+      seriesKey: "totalTxDaily",
+      caption: newTxnsLine === null
+        ? "Loading daily transactions…"
+        : `Transactions per day — last ${series.totalTxDaily.length} complete day${series.totalTxDaily.length === 1 ? "" : "s"}`,
+    },
+    totalAddresses: {
+      seriesKey: "totalAddressesDaily",
+      caption: newAccountsLine === null
+        ? "Loading daily new addresses…"
+        : series.totalAddressesDaily.length > 0
+        ? `New addresses per day — last ${series.totalAddressesDaily.length} complete days, from Blockscout's stats service`
+        : "Daily new addresses are unavailable right now — Blockscout's stats service didn't respond",
+    },
+  };
+  const dailyView = chartMode === "daily" ? DAILY_VIEWS[activeMetric] : null;
+  const activeSeriesKey = dailyView ? dailyView.seriesKey : activeMetric;
+  const activeFormatValue = dailyView ? formatInt : METRICS.find((m) => m.id === activeMetric).formatValue;
+  const chartControls = DAILY_VIEWS[activeMetric] ? (
+    <ChartModeToggle value={chartMode} onChange={setChartMode} />
+  ) : null;
   const renderChart = activeMetric === "totalBlocks"
     ? () => <CalendarHeatmap days={dailyBlockStats} cexMap={cexMap} />
     : activeMetric === "txsToday"
@@ -530,14 +620,15 @@ export default function Overview({ onSelectAddress }) {
         tiles={tiles}
         activeId={activeMetric}
         onSelect={setActiveMetric}
-        data={series[activeMetric] || []}
+        data={series[activeSeriesKey] || []}
         formatValue={activeFormatValue}
         // The TVL series spans two years, so its axis/tooltip labels need the year ("Sep 14, 2024"); every
         // other tile is at most ~90 days and reads fine without it. It's also ~740 points, so a thinner line.
         formatLabel={activeMetric === "tvl" ? (label) => formatChartDate(label, true) : formatChartDate}
         strokeWidth={activeMetric === "tvl" ? 1.25 : undefined}
         nonScalingStroke={activeMetric === "tvl"}
-        chartCaption={captions[activeMetric]}
+        chartCaption={dailyView ? dailyView.caption : captions[activeMetric]}
+        chartControls={chartControls}
         loading={!stats}
         renderChart={renderChart}
       />
