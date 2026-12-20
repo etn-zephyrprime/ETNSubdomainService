@@ -290,7 +290,7 @@ async function handleTap(ctx, chatId, from) {
       if (hunt) {
         const delivered = await sendDirect(ctx.token, from.id, huntMessage(hunt));
         huntLine =
-          `\n📜 ${escapeHtml(hunt.sentence)}` +
+          `\n📜 Word found: <b>${escapeHtml(hunt.word)}</b>` +
           (delivered ? "" : "\n📩 Start a private chat with me to receive your words.");
       }
       await setProgress(`🔥 <b>${taps}</b>\n${txLink}\n${gauge}${huntLine}`);

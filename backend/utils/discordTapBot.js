@@ -211,7 +211,7 @@ async function handleTap(interaction) {
       console.error("⚠️  Discord tap hunt roll failed:", err.message);
       return null;
     });
-    const huntLine = hunt ? `\n📜 ${hunt.sentence}` : "";
+    const huntLine = hunt ? `\n📜 Word found: **${hunt.word}**` : "";
     await editOriginal(token, {
       content:
         `🔥 **${taps}**\n[View transaction](${EXPLORER_BASE_URL}/tx/${result.hash})\n` +
