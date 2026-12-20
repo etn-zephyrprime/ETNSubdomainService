@@ -41,3 +41,64 @@ test("appendSnapshot drops rows older than the history window", () => {
   const rows = appendSnapshot([old, recent], snap);
   assert.deepEqual(rows.map((r) => r.at), [recent.at, snap.at]);
 });
+
+import { fetchOwnerFlows, withRealGain } from "../services/etnBotHistory.js";
+
+const BOT = "0xb0b0000000000000000000000000000000000001";
+const OWNER = "0x0a0a000000000000000000000000000000000002";
+const OTHER = "0x0c0c000000000000000000000000000000000003";
+const USDT = "0x48E722f1458b253c2FB0E573F939318D7Dbd54e7";
+
+test("fetchOwnerFlows keeps only owner <-> bot moves since the start, across pages", async () => {
+  const pages = {
+    [`/addresses/${BOT}/transactions`]: {
+      items: [
+        { timestamp: "2026-12-15T11:00:00Z", status: "ok", value: "90000000000000000000000", from: { hash: BOT }, to: { hash: OWNER } },
+        { timestamp: "2026-12-14T11:00:00Z", status: "ok", value: "50000000000000000000000", from: { hash: BOT }, to: { hash: OTHER } },
+        { timestamp: "2026-12-13T11:00:00Z", status: "error", value: "1000000000000000000000", from: { hash: OWNER }, to: { hash: BOT } },
+      ],
+      next_page_params: { block_number: 5, index: 1 },
+    },
+    [`/addresses/${BOT}/transactions?block_number=5&index=1`]: {
+      items: [
+        { timestamp: "2026-10-23T16:00:00Z", status: "ok", value: "100000000000000000000000", from: { hash: OWNER }, to: { hash: BOT } },
+        { timestamp: "2026-06-28T00:00:00Z", status: "ok", value: "100000000000000000000", from: { hash: OWNER }, to: { hash: BOT } },
+      ],
+      next_page_params: null,
+    },
+    [`/addresses/${BOT}/token-transfers`]: {
+      items: [
+        { timestamp: "2026-10-25T09:00:00Z", token: { address_hash: USDT }, total: { value: "44860000" }, from: { hash: OWNER }, to: { hash: BOT } },
+        { timestamp: "2026-10-25T08:00:00Z", token: { address_hash: "0xdead" }, total: { value: "5" }, from: { hash: OWNER }, to: { hash: BOT } },
+      ],
+      next_page_params: null,
+    },
+  };
+  const fetchJson = async (path) => pages[path] || { items: [] };
+  const flows = await fetchOwnerFlows({ fetchJson, wallet: BOT, owners: [OWNER], since: "2026-10-23T00:00:00Z" });
+  assert.deepEqual(flows.map((f) => [f.asset, f.amount]), [["ETN", 100000], ["USDT", 44.86], ["ETN", -90000]]);
+});
+
+test("withRealGain subtracts deposits and adds back withdrawals, valuing stablecoins at the nearby price", () => {
+  const rows = [
+    { at: "2026-10-23T17:00:00Z", etn: 100000, usdt: 0, usdc: 0, totalEtn: 100000 },
+    { at: "2026-10-25T10:00:00Z", etn: 100500, usdt: 45, usdc: 0, totalEtn: 100500 + 45 / 0.0015, emaPrice: 0.0015 },
+    { at: "2026-12-15T12:00:00Z", etn: 41000, usdt: 45, usdc: 0, totalEtn: 41000 + 45 / 0.0015, emaPrice: 0.0015 },
+  ];
+  const flows = [
+    { at: "2026-10-23T16:00:00Z", asset: "ETN", amount: 100000 },
+    { at: "2026-10-25T09:00:00Z", asset: "USDT", amount: 45 },
+    { at: "2026-12-15T11:00:00Z", asset: "ETN", amount: -90000 },
+  ];
+  const g = withRealGain(rows, flows);
+  assert.equal(Math.round(g.rows[0].gainEtn), 0);
+  assert.equal(Math.round(g.rows[1].gainEtn), 500);
+  // 41k + 30k held, 130k put in, 90k taken out: 31k gained.
+  assert.equal(Math.round(g.rows[2].gainEtn), 31000);
+  assert.equal(Math.round(g.putInEtn), 130000);
+  assert.equal(g.takenOutEtn, 90000);
+});
+
+test("snapshot stores the EMA price it used", () => {
+  assert.equal(snapshotFromReport(report(), "2026-12-12T00:00:00.000Z").emaPrice, 0.001);
+});
