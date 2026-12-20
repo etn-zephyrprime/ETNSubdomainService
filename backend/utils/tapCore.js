@@ -26,7 +26,7 @@ export async function menuText() {
     `💰 Current treasure: ${treasure}`,
     "",
     "How to start:",
-    "1. Tap 🔥 and watch for a 📜 sentence in the tap message.",
+    "1. Tap 🔥 and watch for a 📜 word in the tap message.",
     "2. Each word you find is sent to you privately. Keep track of them there.",
     "3. Collect all 24 words and work out their order yourself.",
     "4. Import the phrase into a wallet to claim the treasure.",
