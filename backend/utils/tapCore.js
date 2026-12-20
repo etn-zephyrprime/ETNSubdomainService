@@ -35,7 +35,7 @@ export async function menuText() {
 
 const FLAIR = [
   "🚀 Wen moon? Wen gas.",
-  "📜 Your tap is on-chain. Your regrets are not.",
+  "⛓️ Your tap is on-chain. Your regrets are not.",
   "🦍 Diamond hands, gas-powered.",
   "⛽ Not financial advice. Not even gas advice.",
   "🪙 Congrats, you just paid the network to hear you click.",
