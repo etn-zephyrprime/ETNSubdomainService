@@ -67,6 +67,29 @@ export async function setBotHistory(mode, rows) {
   );
 }
 
+const gainAnchorKeyFor = (mode) => `etn-bot-gain-anchor-${mode}.json`;
+
+/** The real-gain start balance for `mode` ({ since, at, totalEtn }), or null if never saved. */
+export async function getGainAnchor(mode) {
+  const r2 = getR2Client();
+  if (!r2) throw new Error("R2 not configured");
+  try {
+    const res = await r2.send(new GetObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: gainAnchorKeyFor(mode) }));
+    return JSON.parse(await res.Body.transformToString());
+  } catch (err) {
+    if (err?.$metadata?.httpStatusCode === 404 || err?.name === "NoSuchKey") return null;
+    throw err;
+  }
+}
+
+export async function setGainAnchor(mode, anchor) {
+  const r2 = getR2Client();
+  if (!r2) throw new Error("R2 not configured");
+  await r2.send(
+    new PutObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: gainAnchorKeyFor(mode), Body: JSON.stringify(anchor), ContentType: "application/json", CacheControl: "no-store" })
+  );
+}
+
 export async function setBotState(mode, state) {
   const r2 = getR2Client();
   if (!r2) throw new Error("R2 not configured");

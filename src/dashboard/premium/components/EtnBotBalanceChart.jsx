@@ -119,7 +119,9 @@ export default function EtnBotBalanceChart({ wallet, getAuthParams }) {
     });
 
   const rows = useMemo(() => (data?.rows || []).map((r) => ({ ...r, t: Date.parse(r.at) })), [data]);
-  const hasGain = rows.length > 0 && rows.every((r) => Number.isFinite(r.gainEtn));
+  // Rows from the start balance on carry a gain; earlier ones (before the start) don't.
+  const gainRows = useMemo(() => rows.filter((r) => Number.isFinite(r.gainEtn)), [rows]);
+  const hasGain = gainRows.length > 0;
 
   const chart = useMemo(() => {
     if (rows.length === 0) return null;
@@ -146,16 +148,16 @@ export default function EtnBotBalanceChart({ wallet, getAuthParams }) {
   const gainChart = useMemo(() => {
     if (!chart || !hasGain) return null;
     const innerH = GAIN_H - PAD.top - PAD.bottom;
-    const values = rows.map((r) => r.gainEtn);
+    const values = gainRows.map((r) => r.gainEtn);
     // Always keep zero in view: above it the bot has made ETN, below it it has lost some.
     let [lo, hi] = axisDomain([...values, 0], { floorZero: false });
     const y = (v) => PAD.top + innerH - ((v - lo) / (hi - lo)) * innerH;
-    const pts = rows.map((r) => [chart.x(r.t), y(r.gainEtn)]);
+    const pts = gainRows.map((r) => [chart.x(r.t), y(r.gainEtn)]);
     const line = pts.map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(" ");
     const zeroY = y(0);
     const area = `M${pts[0][0].toFixed(1)},${zeroY.toFixed(1)} ${pts.map(([px, py]) => `L${px.toFixed(1)},${py.toFixed(1)}`).join(" ")} L${pts[pts.length - 1][0].toFixed(1)},${zeroY.toFixed(1)} Z`;
     return { y, line, area, zeroY, lo, hi, innerH };
-  }, [chart, rows, hasGain]);
+  }, [chart, gainRows, hasGain]);
 
   const onMove = (e) => {
     if (!chart) return;
@@ -166,6 +168,7 @@ export default function EtnBotBalanceChart({ wallet, getAuthParams }) {
   const hRow = hover != null ? rows[hover] : null;
 
   const latest = rows.length ? rows[rows.length - 1] : null;
+  const hGain = hRow && Number.isFinite(hRow.gainEtn);
   const gain = data?.gain;
 
   const hoverLine = (innerH) =>
@@ -242,7 +245,7 @@ export default function EtnBotBalanceChart({ wallet, getAuthParams }) {
                     {s.label}: {s.axis === "left" ? `${etn(hRow[s.key])} ETN` : usd(hRow[s.key])}
                   </div>
                 ))}
-                {hasGain && <div style={{ color: hRow.gainEtn >= 0 ? green : errorColor }}>Real gain: {signedEtn(hRow.gainEtn)} ETN</div>}
+                {hGain && <div style={{ color: hRow.gainEtn >= 0 ? green : errorColor }}>Real gain: {signedEtn(hRow.gainEtn)} ETN</div>}
               </Tooltip>
             )}
           </div>
@@ -262,7 +265,7 @@ export default function EtnBotBalanceChart({ wallet, getAuthParams }) {
           <div style={{ marginTop: 18 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 8, marginBottom: 6 }}>
               <div style={label}>Real gain since {gain?.since ? shortDate(Date.parse(gain.since)) : "the start"}</div>
-              {hasGain && latest && (
+              {hasGain && latest && Number.isFinite(latest.gainEtn) && (
                 <div style={{ fontFamily: monoFont, fontSize: 18, fontWeight: 700, color: latest.gainEtn >= 0 ? green : errorColor }}>
                   {signedEtn(latest.gainEtn)} ETN
                 </div>
@@ -293,10 +296,10 @@ export default function EtnBotBalanceChart({ wallet, getAuthParams }) {
                     <text x={PAD.left} y={GAIN_H - 6} fontSize="10" fill={muted}>{shortDate(chart.start)}</text>
                     <text x={W - PAD.right} y={GAIN_H - 6} textAnchor="end" fontSize="10" fill={muted}>{shortDate(chart.now)}</text>
                     {hoverLine(gainChart.innerH)}
-                    {hRow && <circle cx={chart.x(hRow.t)} cy={gainChart.y(hRow.gainEtn)} r="3.5" fill={hRow.gainEtn >= 0 ? green : errorColor} />}
+                    {hGain && <circle cx={chart.x(hRow.t)} cy={gainChart.y(hRow.gainEtn)} r="3.5" fill={hRow.gainEtn >= 0 ? green : errorColor} />}
                     <rect x={PAD.left} y={PAD.top} width={W - PAD.left - PAD.right} height={gainChart.innerH} fill="transparent" />
                   </svg>
-                  {hRow && (
+                  {hGain && (
                     <Tooltip x={chart.x(hRow.t)} height={GAIN_H}>
                       <div style={{ color: mutedLight }}>{when(hRow.at)}</div>
                       <div style={{ color: hRow.gainEtn >= 0 ? green : errorColor }}>Real gain: {signedEtn(hRow.gainEtn)} ETN</div>
@@ -304,12 +307,12 @@ export default function EtnBotBalanceChart({ wallet, getAuthParams }) {
                     </Tooltip>
                   )}
                 </div>
-                {gain && latest && (
+                {gain && latest && Number.isFinite(latest.gainEtn) && (
                   <div style={{ fontSize: 11, color: mutedLight, marginTop: 6, lineHeight: 1.6 }}>
-                    {etn(latest.totalEtn)} ETN in the bot now − {etn(gain.putInEtn)} ETN put in + {etn(gain.takenOutEtn)} ETN taken out ={" "}
+                    {etn(latest.totalEtn)} ETN in the bot now − {etn(gain.startEtn)} ETN at the start ({when(gain.since)}) − {etn(gain.putInEtn)} ETN put in since + {etn(gain.takenOutEtn)} ETN taken out ={" "}
                     <span style={{ color: latest.gainEtn >= 0 ? green : errorColor, fontWeight: 700 }}>{signedEtn(latest.gainEtn)} ETN</span>.
                     <div style={{ color: muted }}>
-                      Counts ETN, USDT and USDC moved between the bot wallet and your wallets; stablecoins are valued in ETN at the price when they moved. Money moved straight to or from an exchange, or through another wallet, isn't seen. The total uses the bot's average price, so it moves a little with ETN's price.
+                      The start includes what your exchange accounts already held, since the bot trades on them. Put in and taken out: ETN, USDT and USDC moved between the bot wallet and your wallets, ETN sent into the exchange accounts from anywhere but the bot, and exchange withdrawals to your wallets. Stablecoins are valued in ETN at the price when they moved. Not seen: stablecoins moved straight to or from an exchange, and withdrawals to other wallets. The total uses the bot's average price, so it moves a little with ETN's price.
                     </div>
                   </div>
                 )}

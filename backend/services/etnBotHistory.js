@@ -5,7 +5,7 @@
 // so the history starts when this first runs. "Total in ETN" is a simple sum: every asset converted at the
 // bot's price EMA (not the mark-to-market figure, which also values open lots and the catch-up pot).
 import { getBotReport } from "./etnBotReport.js";
-import { getBotHistory, setBotHistory } from "../state/etnAccumulatorBotState.js";
+import { getBotHistory, setBotHistory, getGainAnchor, setGainAnchor } from "../state/etnAccumulatorBotState.js";
 import { readConfig, POOLS } from "../utils/etnAccumulatorBot.js";
 import { fetchBlockscoutJson } from "../utils/blockscoutClient.js";
 import { ethers } from "ethers";
@@ -47,25 +47,38 @@ async function recordFromReport(mode, report) {
   if (next.length !== rows.length) await setBotHistory(mode, next);
 }
 
-// ---- Real gain: the balance less what the owner put in, plus what they took out ----
+// ---- Real gain: the change in the balance since the start, less money put in, plus money taken out ----
 //
 // The balance alone jumps with every deposit and withdrawal, so it can't show whether the bot made
-// money. Owner money is read on-chain: ETN, USDT and USDC moved directly between the bot wallet and
-// the owner's wallets (ETN_BOT_OWNER_WALLETS) since ETN_BOT_GAIN_SINCE. Stablecoin moves are
-// converted to ETN at the price of the nearest snapshot. Not seen: money the owner moved straight to
-// or from an exchange account, or through any other wallet.
+// money. Gain = total now - total at the start (the first snapshot from ETN_BOT_GAIN_SINCE, saved
+// once so it outlives the rolling window) - money put in since + money taken out since. The start
+// matters because the bot trades on the owner's own exchange accounts, which already held ETN.
+// Money in and out is read on-chain since the start:
+//   - ETN, USDT and USDC moved between the bot wallet and the owner's wallets (ETN_BOT_OWNER_WALLETS)
+//   - ETN sent into the exchange accounts' deposit addresses (ETN_BOT_EXCHANGE_DEPOSIT_ADDRESSES) by
+//     anyone but the bot wallet: put in
+//   - ETN from the exchanges' hot wallets (ETN_BOT_EXCHANGE_HOT_WALLETS) to the owner's wallets: taken out
+// Stablecoin moves are valued in ETN at the nearest snapshot's price. Not seen: stablecoin moved straight
+// to or from an exchange, and exchange withdrawals to wallets not in ETN_BOT_OWNER_WALLETS.
 
 const DEFAULT_OWNER_WALLETS = "0x3Fd2e5B4AC0efF6DFDF2446abddAB3f66B425099,0x2871835ca982f248f61c3a1995931e205c9d5243";
 const DEFAULT_GAIN_SINCE = "2026-10-23T00:00:00.000Z"; // the live bot's launch; earlier moves were setup tests
+// HTX: 0x2228 (the owner's long-standing deposit address), 0x436e, 0xc998; KuCoin: 0xccb2.
+const DEFAULT_EXCHANGE_DEPOSITS =
+  "0x22284a16827cf19fd35fda7d182fb0a1ee4b0c83,0xccb2e2c6a5915dcb6c236778c1236a0cbdfcbf58,0x436e957c7cf1c213f81a7b2bf541d92460f427ec,0xc99867e847a36d579487f38b1a5a0acd7b3e5395";
+// HTX, KuCoin: where the exchanges' withdrawals come from.
+const DEFAULT_EXCHANGE_HOT = "0x203529b532d96aa792edd7f6db6b7c1376da8131,0x92f0bac0f513ccafc2b4101365e2d1afcf9874e4";
 const FLOWS_TTL_MS = 60 * 60 * 1000;
 const MAX_PAGES = 200;
 
-export function ownerWallets() {
-  return (process.env.ETN_BOT_OWNER_WALLETS || DEFAULT_OWNER_WALLETS)
+const addressList = (value) =>
+  String(value || "")
     .split(",")
     .map((a) => a.trim().toLowerCase())
     .filter(Boolean);
-}
+export const ownerWallets = () => addressList(process.env.ETN_BOT_OWNER_WALLETS || DEFAULT_OWNER_WALLETS);
+export const exchangeDeposits = () => addressList(process.env.ETN_BOT_EXCHANGE_DEPOSIT_ADDRESSES ?? DEFAULT_EXCHANGE_DEPOSITS);
+export const exchangeHotWallets = () => addressList(process.env.ETN_BOT_EXCHANGE_HOT_WALLETS ?? DEFAULT_EXCHANGE_HOT);
 
 const botWallet = () => (process.env.ETN_BOT_WALLET || "0xa48Bc549a329EEd01E491C7CD950857A8ae56E73").toLowerCase();
 const gainSince = () => process.env.ETN_BOT_GAIN_SINCE || DEFAULT_GAIN_SINCE;
@@ -78,31 +91,38 @@ const units = (raw, decimals) => {
   }
 };
 
-async function walkPages(path, fetchJson, sinceMs, onItem) {
-  let params = "";
+async function walkPages(path, fetchJson, sinceMs, onItem, query = {}) {
+  let next = null;
   for (let page = 0; page < MAX_PAGES; page++) {
-    const data = await fetchJson(`${path}${params}`);
+    const qs = new URLSearchParams({ ...query, ...(next || {}) }).toString();
+    const data = await fetchJson(qs ? `${path}?${qs}` : path);
     for (const item of data?.items || []) {
       if (Date.parse(item.timestamp) < sinceMs) return;
       onItem(item);
     }
-    const next = data?.next_page_params;
+    next = data?.next_page_params;
     if (!next) return;
-    params = `?${new URLSearchParams(next)}`;
   }
   throw new Error(`more than ${MAX_PAGES} pages at ${path}`);
 }
 
-/** The owner's deposits (+) and withdrawals (-), oldest first: [{ at, asset: "ETN"|"USDT"|"USDC", amount }]. */
-export async function fetchOwnerFlows({ fetchJson = fetchBlockscoutJson, wallet = botWallet(), owners = ownerWallets(), since = gainSince() } = {}) {
+/** Money put in (+) and taken out (-), oldest first: [{ at, asset: "ETN"|"USDT"|"USDC", amount, via }]. */
+export async function fetchOwnerFlows({
+  fetchJson = fetchBlockscoutJson,
+  wallet = botWallet(),
+  owners = ownerWallets(),
+  deposits = exchangeDeposits(),
+  hotWallets = exchangeHotWallets(),
+  since = gainSince(),
+} = {}) {
   const me = wallet.toLowerCase();
   const own = new Set(owners.map((a) => a.toLowerCase()));
   const sinceMs = Date.parse(since);
   const flows = [];
   const push = (at, asset, from, to, amount) => {
     if (!(amount > 0)) return;
-    if (from === me && own.has(to)) flows.push({ at, asset, amount: -amount });
-    else if (to === me && own.has(from)) flows.push({ at, asset, amount });
+    if (from === me && own.has(to)) flows.push({ at, asset, amount: -amount, via: "bot wallet" });
+    else if (to === me && own.has(from)) flows.push({ at, asset, amount, via: "bot wallet" });
   };
   await walkPages(`/addresses/${wallet}/transactions`, fetchJson, sinceMs, (t) => {
     if (t.status !== "ok") return;
@@ -114,7 +134,33 @@ export async function fetchOwnerFlows({ fetchJson = fetchBlockscoutJson, wallet 
     if (!s) return;
     push(t.timestamp, s.asset, t.from?.hash?.toLowerCase(), t.to?.hash?.toLowerCase(), units(t.total?.value, s.decimals));
   });
+  // Straight into the exchange accounts, from anyone but the bot (the bot's own deposits are just moves).
+  for (const dep of deposits) {
+    await walkPages(`/addresses/${dep}/transactions`, fetchJson, sinceMs, (t) => {
+      if (t.status !== "ok" || t.to?.hash?.toLowerCase() !== dep || t.from?.hash?.toLowerCase() === me) return;
+      const amount = units(t.value, 18);
+      if (amount > 0) flows.push({ at: t.timestamp, asset: "ETN", amount, via: "exchange deposit" });
+    }, { filter: "to" });
+  }
+  // Exchange withdrawals to the owner's wallets.
+  const hot = new Set(hotWallets.map((a) => a.toLowerCase()));
+  if (hot.size) {
+    for (const owner of own) {
+      await walkPages(`/addresses/${owner}/transactions`, fetchJson, sinceMs, (t) => {
+        if (t.status !== "ok" || !hot.has(t.from?.hash?.toLowerCase())) return;
+        const amount = units(t.value, 18);
+        if (amount > 0) flows.push({ at: t.timestamp, asset: "ETN", amount: -amount, via: "exchange withdrawal" });
+      }, { filter: "to" });
+    }
+  }
   return flows.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+
+/** The first snapshot at or after `since`: the balance the gain is measured from. */
+export function pickAnchor(rows, since) {
+  const sinceMs = Date.parse(since);
+  const row = rows.find((r) => Date.parse(r.at) >= sinceMs);
+  return row ? { since, at: row.at, totalEtn: row.totalEtn } : null;
 }
 
 /** A snapshot's ETN price in dollars: the saved EMA, or worked out from its own totals. */
@@ -149,15 +195,18 @@ export function flowsInEtn(flows, rows) {
   });
 }
 
-/** The rows with `gainEtn` (balance - put in + taken out, up to that row) added, plus the totals. */
-export function withRealGain(rows, flows) {
-  const valued = flowsInEtn(flows, rows);
+/** The rows with `gainEtn` (total - total at the anchor - put in + taken out since) added, plus the
+ * totals. Rows before the anchor get gainEtn null. */
+export function withRealGain(rows, flows, anchor) {
+  const anchorMs = Date.parse(anchor.at);
+  const valued = flowsInEtn(flows, rows).filter((f) => Date.parse(f.at) > anchorMs);
   let i = 0;
   let net = 0;
   const out = rows.map((r) => {
     const t = Date.parse(r.at);
+    if (t < anchorMs) return { ...r, gainEtn: null };
     while (i < valued.length && Date.parse(valued[i].at) <= t) net += valued[i++].etn;
-    return { ...r, gainEtn: r.totalEtn - net };
+    return { ...r, gainEtn: r.totalEtn - anchor.totalEtn - net };
   });
   const putInEtn = valued.filter((f) => f.etn > 0).reduce((s, f) => s + f.etn, 0);
   const takenOutEtn = -valued.filter((f) => f.etn < 0).reduce((s, f) => s + f.etn, 0);
@@ -178,20 +227,36 @@ async function cachedOwnerFlows() {
   }
 }
 
+/** The saved start balance, or the first snapshot from ETN_BOT_GAIN_SINCE (then saved, so the gain keeps
+ * its starting point after that snapshot leaves the rolling window). Picked again if the date changes. */
+async function resolveAnchor(mode, rows) {
+  const since = gainSince();
+  try {
+    const saved = await getGainAnchor(mode);
+    if (saved && saved.since === since) return saved;
+  } catch (err) {
+    console.error("⚠️  ETN bot gain anchor read failed:", err.message);
+  }
+  const anchor = pickAnchor(rows, since);
+  if (anchor) await setGainAnchor(mode, anchor).catch((err) => console.error("⚠️  ETN bot gain anchor save failed:", err.message));
+  return anchor;
+}
+
 /** The saved snapshots for the bot's current mode, within HISTORY_DAYS, each with its real gain. */
 export async function getHistory() {
   const { mode } = readConfig();
   const cutoff = Date.now() - HISTORY_DAYS * DAY_MS;
   const all = await getBotHistory(mode);
   const flows = await cachedOwnerFlows();
+  const anchor = flows ? await resolveAnchor(mode, all) : null;
   // Gain is worked out over every saved row (for prices), then cut to the window.
-  const gain = flows ? withRealGain(all, flows) : null;
+  const gain = anchor ? withRealGain(all, flows, anchor) : null;
   const rows = (gain ? gain.rows : all).filter((r) => Date.parse(r.at) >= cutoff);
   return {
     mode,
     everyMs: SNAPSHOT_EVERY_MS,
     rows,
-    gain: gain ? { putInEtn: gain.putInEtn, takenOutEtn: gain.takenOutEtn, since: gainSince(), flows: gain.flows } : null,
+    gain: gain ? { putInEtn: gain.putInEtn, takenOutEtn: gain.takenOutEtn, since: anchor.at, startEtn: anchor.totalEtn, flows: gain.flows } : null,
   };
 }
 
