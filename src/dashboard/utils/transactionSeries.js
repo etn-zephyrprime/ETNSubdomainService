@@ -51,3 +51,37 @@ export function mergeDailyTransactionCounts(blockscoutChartData, ourDays, daysBa
 
   return merged;
 }
+
+/** Today's UTC date as YYYY-MM-DD. */
+function utcToday() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+/**
+ * Daily transaction counts, oldest first, as `{ label, value }[]` for the chart. Takes the
+ * newest-first output of mergeDailyTransactionCounts. Today (UTC) is left out: it's still filling
+ * up, so it would always look like a drop at the end of the line.
+ */
+export function dailyTransactionSeries(mergedNewestFirst) {
+  const today = utcToday();
+  return [...(mergedNewestFirst || [])]
+    .reverse()
+    .filter((d) => d.date !== today)
+    .map((d) => ({ label: d.date, value: Number(d.transaction_count) }))
+    .filter((d) => Number.isFinite(d.value));
+}
+
+/**
+ * A Blockscout stats-service line (e.g. newAccounts) as `{ label, value }[]`, oldest first, keeping
+ * only the last `daysBack` complete days. Points Blockscout marks approximate (today, still
+ * counting) and today's date are left out for the same reason as above.
+ */
+export function dailyStatsLineSeries(chart, daysBack = 90) {
+  const today = utcToday();
+  const points = (Array.isArray(chart) ? chart : [])
+    .filter((d) => d && !d.is_approximate && d.date !== today)
+    .map((d) => ({ label: d.date, value: Number(d.value) }))
+    .filter((d) => Number.isFinite(d.value))
+    .sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
+  return points.slice(-daysBack);
+}

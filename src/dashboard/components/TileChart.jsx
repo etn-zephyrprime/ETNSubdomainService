@@ -12,7 +12,7 @@ import CornerBrackets from "./CornerBrackets.jsx";
 // heatmap) both need an entirely different chart type, not just different data, when they're the
 // active tile. Omit it (or return a falsy value) to keep the default SparklineChart — every
 // existing caller (AddressLookup.jsx, Overview.jsx's other 4 metrics) is unaffected.
-export default function TileChart({ tiles, activeId, onSelect, data, formatValue, formatLabel, chartCaption, loading, renderChart, strokeWidth, nonScalingStroke }) {
+export default function TileChart({ tiles, activeId, onSelect, data, formatValue, formatLabel, chartCaption, chartControls, loading, renderChart, strokeWidth, nonScalingStroke }) {
   return (
     <div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 10, marginBottom: 16 }}>
@@ -58,7 +58,11 @@ export default function TileChart({ tiles, activeId, onSelect, data, formatValue
 
       <div style={{ position: "relative", padding: 16, borderRadius: 4, background: panel2, border: `1px solid ${border}` }}>
         <CornerBrackets color={green} />
-        <div style={{ fontSize: 11, color: mutedLight, marginBottom: 8 }}>{chartCaption}</div>
+        {/* `chartControls` is optional (e.g. Overview's Cumulative / Daily switch), shown beside the caption. */}
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap", marginBottom: 8 }}>
+          <div style={{ fontSize: 11, color: mutedLight }}>{chartCaption}</div>
+          {chartControls}
+        </div>
         {loading ? (
           <div style={{ height: 140, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, color: muted }}>
             Loading…

@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { BLOCKSCOUT_API_BASE } from "../config.js";
+import { BLOCKSCOUT_API_BASE, BLOCKSCOUT_STATS_API_BASE } from "../config.js";
 import { normalizeBlockscoutTokens } from "../utils/blockscoutNormalize.js";
 
 async function fetchJson(path) {
@@ -19,6 +19,14 @@ export function useBlockscout() {
   const getMarketChart = useCallback(() => fetchJson("/stats/charts/market"), []);
   const getTransactionsChart = useCallback(() => fetchJson("/stats/charts/transactions"), []);
   const getIndexingStatus = useCallback(() => fetchJson("/main-page/indexing-status"), []);
+  // One per-day line from Blockscout's stats microservice, e.g. "newAccounts" — returns
+  // { chart: [{ date, value, is_approximate? }] }, oldest first. `from`/`to` are YYYY-MM-DD.
+  const getStatsLine = useCallback(async (name, from, to) => {
+    const query = new URLSearchParams({ from, to, resolution: "DAY" }).toString();
+    const res = await fetch(`${BLOCKSCOUT_STATS_API_BASE}/lines/${name}?${query}`);
+    if (!res.ok) throw new Error(`Blockscout stats line ${name} returned ${res.status}`);
+    return res.json();
+  }, []);
 
   // Chain-wide, paginated — unlike the old /main-page/transactions and /main-page/blocks (small
   // fixed snapshots with no next_page_params at all: fine for "what's happening right now", no way
@@ -75,6 +83,7 @@ export function useBlockscout() {
     getMarketChart,
     getTransactionsChart,
     getIndexingStatus,
+    getStatsLine,
     getTransactions,
     getBlocks,
     getBlockTransactions,
