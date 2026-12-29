@@ -140,8 +140,9 @@ export function footerVisibleLength() {
   return visibleLength(buildFooter());
 }
 
-/** Sends an HTML-formatted text message via the Core Clash bot (adverts only), General topic. */
-export async function sendCoreClashMessage(text, { footer = true } = {}) {
+/** Sends an HTML-formatted text message via the Core Clash bot — General topic by default (adverts), or
+ * `threadId` (Core Clash V2 game announcements post into the game topic the original game used). */
+export async function sendCoreClashMessage(text, { footer = true, threadId = null } = {}) {
   if (!coreClashBotConfigured()) {
     console.warn("ℹ️  [CoreClash] Core Clash bot not configured (COREBOT_TELEGRAM_BOT_TOKEN / COREBOT_TELEGRAM_CHAT_ID) — skipping:", text.slice(0, 80));
     return null;
@@ -152,6 +153,7 @@ export async function sendCoreClashMessage(text, { footer = true } = {}) {
     text: footer ? text + buildFooter() : text,
     parse_mode: "HTML",
     disable_web_page_preview: true,
+    ...(threadId != null ? { message_thread_id: threadId } : {}),
   });
 }
 

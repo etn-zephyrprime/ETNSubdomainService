@@ -1,0 +1,217 @@
+import { useEffect, useState } from "react";
+import { ethers } from "ethers";
+import { api } from "../lib/api.js";
+import { usePolling, useNow } from "../lib/hooks.js";
+import { readClaimable, claimPrize, friendlyError } from "../lib/contract.js";
+import { Address, TokenAmount, Spinner } from "./ui.jsx";
+import { timeLeft, sameAddr, fmtAmount } from "../lib/format.js";
+
+const MEDALS = ["🥇", "🥈", "🥉"];
+
+export function League({ cfg, wallet }) {
+  const [week, setWeek] = useState(null); // null = current
+  const now = useNow(1000);
+  const [data, error] = usePolling(() => api.league(week), 30_000, [week]);
+  const current = week == null;
+  const [liveWeek, setLiveWeek] = useState(null);
+  // chain time minus device time, so the countdown follows the contract's clock
+  const [skewMs, setSkewMs] = useState(0);
+  useEffect(() => {
+    if (data?.chainNow) setSkewMs(data.chainNow * 1000 - Date.now());
+  }, [data]);
+  useEffect(() => {
+    if (current && data) setLiveWeek(data.week);
+  }, [current, data]);
+
+  const usdOf = (p) => {
+    const t = cfg.tokenList.find((x) => x.address.toLowerCase() === p.token.toLowerCase());
+    if (!t || !t.league.usdPrice || t.league.usdPrice === "0") return 0;
+    return Number(ethers.formatUnits(BigInt(p.pot), t.decimals)) * Number(ethers.formatUnits(BigInt(t.league.usdPrice), 18));
+  };
+  const potUsd = (data?.pots || []).reduce((s, p) => s + usdOf(p), 0);
+
+  return (
+    <section className="panel league">
+      <div className="panel-head">
+        <h2>🏆 Weekly League</h2>
+        {data && (
+          <div className="week-nav">
+            <button type="button" className="btn-secondary" onClick={() => setWeek(data.week - 1)} disabled={data.week <= 0}>
+              ←
+            </button>
+            <span>{current ? "This week" : `Week of ${new Date(data.startsAt).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}`}</span>
+            <button type="button" className="btn-secondary" onClick={() => setWeek(liveWeek == null || week + 1 >= liveWeek ? null : week + 1)} disabled={current}>
+              →
+            </button>
+          </div>
+        )}
+      </div>
+
+      {error && <div className="error">{error}</div>}
+      {!data && !error && (
+        <div className="center">
+          <Spinner /> Loading the league…
+        </div>
+      )}
+      {data && (
+        <>
+          <div className="league-top">
+            <div className="pot-box">
+              <div className="muted small">{data.finalized ? "Final pot" : "Prize pot so far"}</div>
+              <div className="pot">
+                {data.pots.length ? data.pots.map((p) => <TokenAmount key={p.token} token={p.token} amount={p.pot} tokens={cfg.tokenList} />) : <span className="muted">empty</span>}
+              </div>
+              {potUsd > 0 && <div className="muted small">≈ ${potUsd.toFixed(2)}</div>}
+            </div>
+            <div className="split">
+              {MEDALS.map((m, i) => (
+                <div key={i}>
+                  {m} <b>{data.prizeSplitBps[i] / 100}%</b>
+                </div>
+              ))}
+            </div>
+            <div className="countdown">
+              {data.finalized ? (
+                <span>Finished — prizes sent</span>
+              ) : current ? (
+                <>
+                  <div className="muted small">Week ends (Monday 00:00 UTC) in</div>
+                  <div className="big">{timeLeft(new Date(data.endsAt).getTime(), now + skewMs)}</div>
+                </>
+              ) : (
+                <span className="muted">Being finalized…</span>
+              )}
+            </div>
+          </div>
+
+          {data.finalized && data.top && (
+            <div className="podium">
+              {data.top.map((a, i) => (
+                <div key={i} className="podium-place">
+                  <span className="medal">{MEDALS[i]}</span>
+                  {/^0x0{40}$/i.test(a) ? (
+                    <span className="muted">unfilled — rolled into the next week</span>
+                  ) : (
+                    <>
+                      <Address address={a} you={wallet.address} />
+                      <span className="muted small">
+                        {data.pots
+                          .filter((p) => p.prizes)
+                          .map((p) => {
+                            const t = cfg.tokenList.find((x) => x.address.toLowerCase() === p.token.toLowerCase());
+                            return `${fmtAmount(p.prizes[i], t?.decimals)} ${t?.symbol || ""}`;
+                          })
+                          .join(" + ")}
+                      </span>
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <table className="standings">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Player</th>
+                <th>Wins</th>
+                <th>Played</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.standings.length === 0 && (
+                <tr>
+                  <td colSpan={4} className="muted center">
+                    No league games yet {current ? "this week — the top 3 spots are wide open!" : ""}
+                  </td>
+                </tr>
+              )}
+              {data.standings.map((s) => (
+                <tr key={s.address} className={`${s.rank && s.rank <= 3 ? "podium-row" : ""} ${sameAddr(s.address, wallet.address) ? "me" : ""}`}>
+                  <td>{s.rank ? (s.rank <= 3 ? MEDALS[s.rank - 1] : s.rank) : "–"}</td>
+                  <td>
+                    <Address address={s.address} you={wallet.address} />
+                  </td>
+                  <td>{s.wins}</td>
+                  <td>{s.games}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          <details className="rules">
+            <summary>League rules</summary>
+            <ul>
+              <li>Every league battle adds both entries to the week's pot. Entries are matched by USD value, so CORE and CLUB players compete on one leaderboard.</li>
+              <li>Most wins at the end of the week (Monday 00:00 UTC) wins. Ties are broken by fewer games played, then by who reached their total first.</li>
+              <li>Only {data.maxCountedWinsPerOpponent} wins against the same opponent count per week — beat lots of players, not one.</li>
+              <li>1st 60%, 2nd 20%, 3rd 10%; the remaining 10% goes to the Planet Zephyros treasury. An unfilled place rolls into the next week's pot.</li>
+              <li>Prizes are sent to winners' wallets automatically — nothing to claim.</li>
+            </ul>
+          </details>
+
+          {wallet.isConnected && <MyClaimable cfg={cfg} wallet={wallet} />}
+        </>
+      )}
+    </section>
+  );
+}
+
+/** Fallback: prizes are sent automatically, but if any are ever left waiting, the winner can pull them. */
+function MyClaimable({ cfg, wallet }) {
+  const [owed, setOwed] = useState(null);
+  const [status, setStatus] = useState(null);
+  const [error, setError] = useState(null);
+  const tokens = cfg.tokenList.filter((t) => t.league.open || t.staked.allowed);
+
+  useEffect(() => {
+    let alive = true;
+    readClaimable(cfg.gameAddress, wallet.address, tokens.map((t) => t.address))
+      .then((o) => alive && setOwed(o))
+      .catch(() => alive && setOwed({}));
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wallet.address, cfg.gameAddress, status]);
+
+  const waiting = tokens.filter((t) => owed && owed[t.address.toLowerCase()] > 0n);
+  if (!waiting.length) return null;
+  return (
+    <div className="claim-box">
+      <div>
+        🎁 You have prizes waiting:{" "}
+        {waiting.map((t) => (
+          <span key={t.symbol}>
+            <TokenAmount token={t.address} amount={owed[t.address.toLowerCase()]} tokens={cfg.tokenList} />{" "}
+          </span>
+        ))}
+      </div>
+      <div className="muted small">These are normally sent automatically within a few minutes of the week closing.</div>
+      {waiting.map((t) => (
+        <button
+          key={t.symbol}
+          type="button"
+          className="btn-secondary"
+          disabled={!!status}
+          onClick={async () => {
+            setError(null);
+            try {
+              const signer = await wallet.getSigner();
+              await claimPrize({ signer, gameAddress: cfg.gameAddress, account: wallet.address, token: t.address, onStatus: setStatus });
+            } catch (e) {
+              setError(friendlyError(e));
+            } finally {
+              setStatus(null);
+            }
+          }}
+        >
+          Claim {t.symbol} now
+        </button>
+      ))}
+      {status && <div className="status">{status}</div>}
+      {error && <div className="error">{error}</div>}
+    </div>
+  );
+}
