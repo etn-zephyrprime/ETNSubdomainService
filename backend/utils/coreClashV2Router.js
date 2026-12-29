@@ -1,0 +1,262 @@
+// backend/utils/coreClashV2Router.js
+//
+// /api/coreclash/* — the Core Clash V2 game API (moved here from the old coreclashgame.onrender.com
+// backend). Read endpoints are public (everything they return is on-chain anyway); the one write endpoint,
+// POST /coreclash/commit, requires a wallet-ownership signature (walletAuth.js) — unlike the old backend,
+// which trusted a bare x-wallet header (CoreClash audit finding #1).
+//
+// Player 1's hidden team never leaves the backend before the on-chain reveal: game listings show team1
+// only once team1_revealed is true.
+import express from "express";
+import { ethers } from "ethers";
+import { verifyWalletOwnership } from "./walletAuth.js";
+import { isConfigured, GAME_ADDRESS, CHAIN_ID, TOKENS, COLLECTIONS, COLLECTION_BY_ADDRESS, COMPROMISED_COLLECTIONS, RARE_BACKGROUNDS, SALT_KEY_HEX } from "../services/coreClash/config.js";
+import { getGameContract, getProvider, chainNowSeconds } from "../services/coreClash/chain.js";
+import { computeCommit, randomSalt, sealSecret } from "../services/coreClash/commit.js";
+import { validateTeam } from "../services/coreClash/battle.js";
+import { loadTeam, listOwnedNfts, ipfsToHttp, getMetadataFor } from "../services/coreClash/metadata.js";
+import { computeStandings, weekOf, weekStart } from "../services/coreClash/standings.js";
+import * as db from "../db/coreClash.js";
+
+const router = express.Router();
+export const CORE_CLASH_AUTH_PURPOSE = "Core Clash";
+const MAX_COMMITS_PER_HOUR = 30;
+const CONFIG_TTL_MS = 60_000;
+const ERC721_ABI = ["function ownerOf(uint256) view returns (address)"];
+
+router.use("/coreclash", (req, res, next) => {
+  if (!isConfigured()) return res.status(503).json({ error: "Core Clash V2 isn't live yet" });
+  next();
+});
+
+function parseJson(v) {
+  return typeof v === "string" ? JSON.parse(v) : v;
+}
+
+/** Public shape of a game row. */
+export function publicGame(row) {
+  const team1 = row.team1_revealed ? parseJson(row.team1) : null;
+  return {
+    id: Number(row.game_id),
+    mode: row.mode,
+    status: row.status,
+    player1: row.player1,
+    player2: row.player2,
+    token1: row.token1,
+    amount1: String(row.amount1),
+    token2: row.token2,
+    amount2: row.amount2 != null ? String(row.amount2) : null,
+    team1,
+    team2: row.team2 ? parseJson(row.team2) : null,
+    team1Revealed: row.team1_revealed,
+    createdAt: row.created_at,
+    joinedAt: row.joined_at,
+    revealDeadline: row.reveal_deadline,
+    settledAt: row.settled_at,
+    cancelledAt: row.cancelled_at,
+    winner: row.winner,
+    outcome: row.outcome,
+    pot: row.pot != null ? String(row.pot) : null,
+    fee: row.fee != null ? String(row.fee) : null,
+    leagueWeek: row.league_week != null ? Number(row.league_week) : null,
+    leagueWinCounted: row.league_win_counted,
+    battle: row.team1_revealed && row.battle ? parseJson(row.battle) : null,
+    // Public on purpose: anyone may submit it (CoreClashGameV2.settle), so the frontend can offer a manual
+    // "settle" fallback if the backend's own settlement is ever delayed.
+    result: row.result_signature ? { winner: row.result_winner || ethers.ZeroAddress, signature: row.result_signature } : null,
+    txs: { create: row.create_tx, join: row.join_tx, reveal: row.reveal_tx, settle: row.settle_tx },
+    pendingError: row.status === "joined" ? row.last_action_error : null,
+  };
+}
+
+let configCache = null;
+router.get("/coreclash/config", async (req, res) => {
+  try {
+    if (!configCache || Date.now() - configCache.at > CONFIG_TTL_MS) {
+      const c = getGameContract();
+      const tokens = {};
+      for (const t of Object.values(TOKENS)) {
+        const cfg = await c.tokenConfig(t.address);
+        const lt = await c.leagueToken(t.address);
+        let leagueEntryFee = null;
+        try {
+          leagueEntryFee = (await c.entryFeeFor(t.address)).toString();
+        } catch {
+          leagueEntryFee = null; // closed, or price stale
+        }
+        tokens[t.symbol] = {
+          ...t,
+          staked: { allowed: cfg.allowed, minStake: cfg.minStake.toString(), feeMinPot: cfg.feeMinPot.toString() },
+          league: { open: lt.open, entryFee: leagueEntryFee, usdPrice: lt.usdPrice.toString(), priceUpdatedAt: Number(lt.priceUpdatedAt) },
+        };
+      }
+      const collections = [];
+      for (const col of COLLECTIONS) collections.push({ ...col, allowed: await c.allowedCollection(col.address) });
+      configCache = {
+        at: Date.now(),
+        body: {
+          gameAddress: GAME_ADDRESS,
+          chainId: CHAIN_ID,
+          paused: await c.paused(),
+          feeBps: Number(await c.feeBps()),
+          revealWindowSeconds: Number(await c.revealWindow()),
+          leagueEntryUsd: (await c.leagueEntryUsd()).toString(),
+          tokens,
+          collections,
+          rareBackgrounds: RARE_BACKGROUNDS,
+          authPurpose: CORE_CLASH_AUTH_PURPOSE,
+        },
+      };
+    }
+    res.json(configCache.body);
+  } catch (err) {
+    console.error("[CoreClash V2] /config failed:", err.message);
+    res.status(502).json({ error: "Couldn't read the game contract" });
+  }
+});
+
+/**
+ * Player 1 asks for a commit for their hidden team. The backend checks the team (ownership, whitelisted
+ * collections, team rules), generates the salt, stores it sealed, and returns only the commit to pass to
+ * createGame / createLeagueGame. The player never sees or stores a salt.
+ */
+router.post("/coreclash/commit", express.json(), async (req, res) => {
+  const { wallet, signature, timestamp, nftContracts, nftIds } = req.body || {};
+  try {
+    verifyWalletOwnership(wallet, signature, timestamp, CORE_CLASH_AUTH_PURPOSE);
+  } catch (err) {
+    return res.status(401).json({ error: err.message });
+  }
+  if (!SALT_KEY_HEX) return res.status(503).json({ error: "Game creation is temporarily unavailable" });
+  if (!Array.isArray(nftContracts) || !Array.isArray(nftIds) || nftContracts.length !== 3 || nftIds.length !== 3) {
+    return res.status(400).json({ error: "Pick exactly 3 NFTs" });
+  }
+  let contracts;
+  let ids;
+  try {
+    contracts = nftContracts.map((c) => ethers.getAddress(String(c)));
+    ids = nftIds.map((id) => BigInt(String(id)));
+  } catch {
+    return res.status(400).json({ error: "Invalid NFT contract or token id" });
+  }
+  const seen = new Set();
+  for (let i = 0; i < 3; i++) {
+    const k = `${contracts[i].toLowerCase()}:${ids[i]}`;
+    if (seen.has(k)) return res.status(400).json({ error: "The same NFT can't be picked twice" });
+    seen.add(k);
+    const compromised = COMPROMISED_COLLECTIONS[contracts[i].toLowerCase()];
+    if (compromised) return res.status(400).json({ error: `${compromised} NFTs are no longer part of Core Clash` });
+    if (!COLLECTION_BY_ADDRESS[contracts[i].toLowerCase()]) return res.status(400).json({ error: `Not a Core Clash collection: ${contracts[i]}` });
+  }
+
+  try {
+    if ((await db.countRecentCommits(wallet, Date.now() - 3600_000)) >= MAX_COMMITS_PER_HOUR) {
+      return res.status(429).json({ error: "Too many new games this hour — try again later" });
+    }
+    const game = getGameContract();
+    for (let i = 0; i < 3; i++) {
+      if (!(await game.allowedCollection(contracts[i]))) return res.status(400).json({ error: `${COLLECTION_BY_ADDRESS[contracts[i].toLowerCase()].name} isn't allowed right now` });
+      const owner = await new ethers.Contract(contracts[i], ERC721_ABI, getProvider()).ownerOf(ids[i]);
+      if (owner.toLowerCase() !== wallet.toLowerCase()) return res.status(400).json({ error: `You don't own token #${ids[i]}` });
+    }
+    const team = await loadTeam(contracts, ids);
+    const check = validateTeam(team);
+    if (!check.valid) return res.status(400).json({ error: check.reason });
+
+    const salt = randomSalt();
+    const commit1 = computeCommit({ chainId: CHAIN_ID, gameAddress: GAME_ADDRESS, player: ethers.getAddress(wallet), salt, nftContracts: contracts, nftIds: ids });
+    await db.insertCommit({ commit1, player: wallet, sealed: sealSecret(SALT_KEY_HEX, { salt, nftContracts: contracts, nftIds: ids }) });
+    res.json({ commit: commit1 });
+  } catch (err) {
+    console.error("[CoreClash V2] /commit failed:", err.message);
+    res.status(502).json({ error: "Couldn't prepare your team — please try again" });
+  }
+});
+
+router.get("/coreclash/games", async (req, res) => {
+  try {
+    const { status, mode, player, limit, offset } = req.query;
+    if (player && !ethers.isAddress(String(player))) return res.status(400).json({ error: "player must be an address" });
+    const rows = await db.listGames({ status, mode, player, limit, offset });
+    res.json({ games: rows.map(publicGame) });
+  } catch (err) {
+    res.status(500).json({ error: "Couldn't load games" });
+  }
+});
+
+router.get("/coreclash/games/:id", async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 0) return res.status(400).json({ error: "Invalid game id" });
+  const row = await db.getGame(id).catch(() => null);
+  if (!row) return res.status(404).json({ error: "Game not found (it may still be indexing)" });
+  res.json(publicGame(row));
+});
+
+router.get("/coreclash/players/:address/nfts", async (req, res) => {
+  const addr = String(req.params.address);
+  if (!ethers.isAddress(addr)) return res.status(400).json({ error: "Invalid address" });
+  try {
+    res.json({ nfts: await listOwnedNfts(addr.toLowerCase()) });
+  } catch (err) {
+    console.error("[CoreClash V2] owned NFTs failed:", err.message);
+    res.status(502).json({ error: "Couldn't load NFTs — please try again" });
+  }
+});
+
+router.get("/coreclash/metadata/:collection/:tokenId", async (req, res) => {
+  const { collection, tokenId } = req.params;
+  if (!COLLECTION_BY_ADDRESS[String(collection).toLowerCase()] || !/^\d+$/.test(tokenId)) return res.status(400).json({ error: "Unknown NFT" });
+  try {
+    const m = (await getMetadataFor([{ collection, tokenId }])).get(`${collection.toLowerCase()}:${tokenId}`);
+    res.json({ ...m.metadata, image_http: ipfsToHttp(m.image) });
+  } catch {
+    res.status(502).json({ error: "Couldn't load metadata" });
+  }
+});
+
+router.get("/coreclash/league", async (req, res) => {
+  try {
+    const nowS = await chainNowSeconds();
+    const week = req.query.week != null ? Number(req.query.week) : weekOf(nowS);
+    if (!Number.isInteger(week) || week < 0) return res.status(400).json({ error: "Invalid week" });
+    const standings = computeStandings(await db.listLeagueGamesForWeek(week));
+    const finalizedRow = await db.getLeagueWeek(week);
+    let pots;
+    if (finalizedRow?.finalized) {
+      pots = (await db.getLeaguePots(week)).map((p) => ({ token: p.token, pot: String(p.pot), prizes: parseJson(p.prizes), treasuryShare: String(p.treasury_share), rolledOver: String(p.rolled_over) }));
+    } else {
+      const [tokens, amounts] = await getGameContract().weekPots(week);
+      pots = tokens.map((t, i) => ({ token: t.toLowerCase(), pot: amounts[i].toString() }));
+    }
+    res.json({
+      week,
+      startsAt: new Date(weekStart(week) * 1000).toISOString(),
+      endsAt: new Date(weekStart(week + 1) * 1000).toISOString(),
+      finalized: !!finalizedRow?.finalized,
+      top: finalizedRow?.top ? parseJson(finalizedRow.top) : null,
+      prizeSplitBps: [6000, 2000, 1000],
+      maxCountedWinsPerOpponent: 3,
+      pots,
+      standings,
+    });
+  } catch (err) {
+    console.error("[CoreClash V2] /league failed:", err.message);
+    res.status(502).json({ error: "Couldn't load the league" });
+  }
+});
+
+router.get("/coreclash/prices", async (req, res) => {
+  try {
+    const c = getGameContract();
+    const prices = {};
+    for (const t of Object.values(TOKENS)) {
+      const lt = await c.leagueToken(t.address);
+      prices[t.symbol] = { usdPrice: lt.usdPrice.toString(), updatedAt: Number(lt.priceUpdatedAt) };
+    }
+    res.json({ leagueEntryUsd: (await c.leagueEntryUsd()).toString(), priceMaxAge: Number(await c.priceMaxAge()), prices, recentPosts: await db.getRecentPricePosts(20) });
+  } catch {
+    res.status(502).json({ error: "Couldn't read prices" });
+  }
+});
+
+export default router;

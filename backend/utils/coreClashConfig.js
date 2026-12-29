@@ -28,13 +28,13 @@ const CORE_TOKEN_ADDRESS = process.env.CORE_TOKEN_ADDRESS;
 const VKIN_CONTRACT_ADDRESS = process.env.VKIN_CONTRACT_ADDRESS || "0x3fc7665B1F6033FF901405CdDF31C2E04B8A2AB4";
 const VQLE_CONTRACT_ADDRESS = process.env.VQLE_CONTRACT_ADDRESS || "0x8cFBB04c54d35e2e8471Ad9040D40D73C08136f0";
 const SCIONS_CONTRACT_ADDRESS = process.env.SCIONS_CONTRACT_ADDRESS || "0xAc620b1A3dE23F4EB0A69663613baBf73F6C535D";
-const EVG_CONTRACT_ADDRESS = process.env.EVG_CONTRACT_ADDRESS || "0x5C81a5609EaeEF7962F1D089D6343F9790387901";
 
 const NFT_COLLECTIONS = [
   { key: "VKIN", name: "Verdant Kin", address: VKIN_CONTRACT_ADDRESS.toLowerCase() },
   { key: "VQLE", name: "Verdant Queen", address: VQLE_CONTRACT_ADDRESS.toLowerCase() },
   { key: "SCIONS", name: "Aether Scions", address: SCIONS_CONTRACT_ADDRESS.toLowerCase() },
-  { key: "EVG", name: "Guardians of Erevos", address: EVG_CONTRACT_ADDRESS.toLowerCase() },
+  // Guardians of Erevos (EVG) removed 2026-12-29: the collection is compromised and no longer part of the
+  // game, so its mints are no longer announced (they'd only be advertising the compromised asset).
 ];
 const NFT_COLLECTION_MAP = Object.fromEntries(NFT_COLLECTIONS.map((c) => [c.address, c]));
 

@@ -1,0 +1,113 @@
+// backend/services/coreClash/announcements.js
+//
+// Telegram announcements for Core Clash V2 — posted where the original game posted them: the "Core Clash"
+// bot into the Core Clash group (COREBOT_TELEGRAM_BOT_TOKEN / COREBOT_TELEGRAM_CHAT_ID), in the game topic
+// COREBOT_GAME_THREAD_ID (copy the old CoreClashGame service's TELEGRAM_MESSAGE_THREAD_ID). Wallets are
+// shown by .etn name where they have one (primaryNameResolver), raw short address otherwise.
+//
+// The old game also posted reveal-progress and reveal-deadline messages; with automatic reveals those
+// would be noise, so they're gone. A player 1 who never revealed shows up as a forfeit result instead.
+import { ethers } from "ethers";
+import { sendCoreClashMessage, escapeHtml, coreClashBotConfigured } from "../../utils/coreClashTelegram.js";
+import { createPrimaryNameResolver } from "../../utils/primaryNameResolver.js";
+import { getProvider } from "./chain.js";
+import { GAME_THREAD_ID, TOKEN_BY_ADDRESS } from "./config.js";
+
+const REVERSE_REGISTRAR_ADDRESS = process.env.REVERSE_REGISTRAR_ADDRESS || "0xFBB14eDBD8D3f6E7BB240bFA388f6582df0d8E7A";
+const GAME_URL = process.env.CORE_CLASH_GAME_URL || "https://coreclash.planetzephyros.xyz";
+
+let resolveName = null;
+async function nameOf(addr) {
+  if (!addr) return "Unknown";
+  try {
+    resolveName ??= createPrimaryNameResolver(getProvider(), REVERSE_REGISTRAR_ADDRESS);
+    return await resolveName(addr);
+  } catch {
+    return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
+  }
+}
+
+function amount(token, raw) {
+  const t = TOKEN_BY_ADDRESS[String(token).toLowerCase()];
+  const v = Number(ethers.formatUnits(BigInt(String(raw).split(".")[0]), t?.decimals ?? 18));
+  const shown = v >= 100 ? v.toFixed(0) : v >= 1 ? v.toFixed(2) : v.toPrecision(3);
+  return `${shown} ${t?.symbol || "tokens"}`;
+}
+
+const modeLabel = (mode) => (mode === "league" ? "League battle" : "Staked battle");
+
+async function post(text) {
+  try {
+    await sendCoreClashMessage(text, { threadId: GAME_THREAD_ID });
+  } catch (err) {
+    console.warn("⚠️  [CoreClash V2] Telegram announcement failed:", err.message);
+  }
+}
+
+export async function announceCreated(game) {
+  if (!coreClashBotConfigured()) return; // don't spend ENS lookups on a message that won't be sent
+  await post(
+    `🎮 <b>${modeLabel(game.mode)} #${escapeHtml(game.game_id)}</b> created\n` +
+      `By: <b>${escapeHtml(await nameOf(game.player1))}</b>\n` +
+      `${game.mode === "league" ? "Entry" : "Stake"}: <b>${escapeHtml(amount(game.token1, game.amount1))}</b>\n` +
+      `<a href="${GAME_URL}">Join the battle</a>`
+  );
+}
+
+export async function announceJoined(game) {
+  if (!coreClashBotConfigured()) return; // don't spend ENS lookups on a message that won't be sent
+  await post(
+    `⚔️ <b>${modeLabel(game.mode)} #${escapeHtml(game.game_id)}</b> joined\n` +
+      `<b>${escapeHtml(await nameOf(game.player1))}</b> vs <b>${escapeHtml(await nameOf(game.player2))}</b>\n` +
+      `Result coming up…`
+  );
+}
+
+export async function announceSettled(game) {
+  if (!coreClashBotConfigured()) return; // don't spend ENS lookups on a message that won't be sent
+  const id = escapeHtml(game.game_id);
+  if (game.outcome === "refund") {
+    await post(`↩️ <b>${modeLabel(game.mode)} #${id}</b> refunded to both players`);
+    return;
+  }
+  if (game.outcome === "tie") {
+    await post(`🤝 <b>${modeLabel(game.mode)} #${id}</b> — it's a tie!`);
+    return;
+  }
+  const winner = escapeHtml(await nameOf(game.winner));
+  const forfeit = game.outcome === "forfeit" ? " (opponent forfeited)" : "";
+  const prize =
+    game.mode === "staked" && game.pot ? `\nPrize: <b>${escapeHtml(amount(game.token1, BigInt(String(game.pot)) - BigInt(String(game.fee || 0))))}</b>` : "";
+  const league = game.mode === "league" ? (game.league_win_counted === false ? "\n(win not counted: already 3 wins vs this opponent this week)" : "\n+1 league win") : "";
+  await post(`🏆 <b>${modeLabel(game.mode)} #${id}</b>\nWinner: <b>${winner}</b>${forfeit}${prize}${league}`);
+}
+
+export async function announceCancelled(game) {
+  if (!coreClashBotConfigured()) return; // don't spend ENS lookups on a message that won't be sent
+  await post(`❌ <b>${modeLabel(game.mode)} #${escapeHtml(game.game_id)}</b> cancelled`);
+}
+
+/** standings: computeStandings() output; pots: [{ token, pot }] (raw amounts). */
+export async function announceStandings({ week, standings, pots, final = false, top = null, prizesByToken = null }) {
+  if (!coreClashBotConfigured()) return; // don't spend ENS lookups on a message that won't be sent
+  const medals = ["🥇", "🥈", "🥉"];
+  const potLine = pots.filter((p) => BigInt(String(p.pot).split(".")[0]) > 0n).map((p) => amount(p.token, p.pot)).join(" + ") || "empty";
+  let lines;
+  if (final && top) {
+    lines = await Promise.all(
+      top.map(async (addr, i) => {
+        if (!addr || /^0x0+$/.test(addr)) return `${medals[i]} — unfilled (rolls into next week)`;
+        const prize = (prizesByToken || []).map((p) => amount(p.token, p.prizes[i])).join(" + ");
+        return `${medals[i]} <b>${escapeHtml(await nameOf(addr))}</b>${prize ? ` — ${escapeHtml(prize)}` : ""}`;
+      })
+    );
+  } else {
+    const ranked = standings.filter((s) => s.rank).slice(0, 5);
+    lines = ranked.length
+      ? await Promise.all(ranked.map(async (s, i) => `${medals[i] || `${i + 1}.`} <b>${escapeHtml(await nameOf(s.address))}</b> — ${s.wins} win${s.wins === 1 ? "" : "s"} (${s.games} played)`))
+      : ["No wins yet — the top 3 spots are wide open!"];
+  }
+  const title = final ? `🏁 <b>Core Clash League — week ${escapeHtml(week)} final</b>` : `📊 <b>Core Clash League — this week</b>`;
+  const footer = final ? "\nPrizes are being sent to the winners." : `\nPot: <b>${escapeHtml(potLine)}</b>\nTop 3 win 60% / 20% / 10% of the pot. <a href="${GAME_URL}">Play now</a>`;
+  await post(`${title}\n\n${lines.join("\n")}\n${footer}`);
+}

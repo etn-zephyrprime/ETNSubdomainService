@@ -51,6 +51,8 @@ import { startCoreClashNftMintWatcher } from "./utils/coreClashNftMintWatcher.js
 import { startCoreClashNftSaleWatcher } from "./utils/coreClashNftSaleWatcher.js";
 import { startCoreClashAdvertScheduler } from "./utils/coreClashAdvertScheduler.js";
 import { startCoreClashDripBot } from "./utils/coreClashDripBot.js";
+import coreClashV2Router from "./utils/coreClashV2Router.js";
+import { startCoreClashV2 } from "./services/coreClash/index.js";
 import { startTapBot } from "./utils/tapBot.js";
 import { startPremiumSubscriptionWatcher } from "./utils/premiumSubscriptionWatcher.js";
 import { startPnlAutoFinalizeScheduler } from "./utils/pnlAutoFinalizeScheduler.js";
@@ -132,6 +134,7 @@ app.use("/api", coreTierDemoRouter);
 app.use("/api", contractCheckRouter);
 app.use("/api", appCheckRouter);
 app.use("/api", bubblemapsRouter);
+app.use("/api", coreClashV2Router);
 
 const PORT = process.env.PORT || 3001;
 
@@ -197,6 +200,9 @@ app.listen(PORT, () => {
   // uncommenting this line. File/logic untouched; this only stops it from starting at all.
   // safeStart("Core Clash advert scheduler", startCoreClashAdvertScheduler);
   safeStart("Core Clash drip bot", startCoreClashDripBot);
+  // Core Clash V2 (the restarted game: CoreClashGameV2 contract) — indexer, automatic reveal/settle,
+  // weekly league, CORE/CLUB price oracle. See backend/services/coreClash/config.js.
+  safeStart("Core Clash V2", startCoreClashV2);
   safeStart("Tap bot", startTapBot);
 
   // Premium Feature #1 (per-wallet PnL statements) — see backend/services/pnlStatementGenerator.js

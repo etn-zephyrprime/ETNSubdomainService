@@ -19,10 +19,8 @@ const ADVERT_MESSAGES = [
     `Aether Scions are playable cards in Core Clash.\n\n` +
     `Build your team, test your matchups, and bring them into battle.\n\n` +
     `🌍 <a href="https://app.electroswap.io/nfts/collection/0xAc620b1A3dE23F4EB0A69663613baBf73F6C535D">Mint Now</a>`,
-
-  `🔥 <b>Build Your XP</b>\n\n` +
-    `Keep playing Core Clash to build XP and climb the ranks.\n\n` +
-    `XP helps you work toward earning $CORE and <b>Guardians of Erevos</b> playable cards.`,
+  // (The "Build Your XP" advert was removed 2026-12-29: V2 has no XP, and the Guardians of Erevos cards it
+  // promised are a compromised collection that is no longer part of the game.)
 ];
 
 const start = createAdvertScheduler({
