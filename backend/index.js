@@ -50,7 +50,6 @@ import { startCoreClashSwapWatcher } from "./utils/coreClashSwapWatcher.js";
 import { startCoreClashNftMintWatcher } from "./utils/coreClashNftMintWatcher.js";
 import { startCoreClashNftSaleWatcher } from "./utils/coreClashNftSaleWatcher.js";
 import { startCoreClashAdvertScheduler } from "./utils/coreClashAdvertScheduler.js";
-import { startCoreClashDripBot } from "./utils/coreClashDripBot.js";
 import coreClashV2Router from "./utils/coreClashV2Router.js";
 import { startCoreClashV2 } from "./services/coreClash/index.js";
 import { startTapBot } from "./utils/tapBot.js";
@@ -199,7 +198,8 @@ app.listen(PORT, () => {
   // SUSPENDED (on request) — commented out, not removed, so it can be turned back on by
   // uncommenting this line. File/logic untouched; this only stops it from starting at all.
   // safeStart("Core Clash advert scheduler", startCoreClashAdvertScheduler);
-  safeStart("Core Clash drip bot", startCoreClashDripBot);
+  // (The Core Clash drip bot was removed 2026-12-29: its CoreDripFunderV2 contract was drained, so there
+  // is nothing left to drip. CORE_CLASH_BACKEND_PRIVATE_KEY is no longer used and can be deleted.)
   // Core Clash V2 (the restarted game: CoreClashGameV2 contract) — indexer, automatic reveal/settle,
   // weekly league, CORE/CLUB price oracle. See backend/services/coreClash/config.js.
   safeStart("Core Clash V2", startCoreClashV2);

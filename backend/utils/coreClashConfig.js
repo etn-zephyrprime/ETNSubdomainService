@@ -48,8 +48,6 @@ const WETN_ADDRESS = "0x138dafbda0ccb3d8e39c19edb0510fc31b7c1c77";
 // Seaport, watched by nftMarketplaceListener.js for sales of any tracked collection.
 const SEAPORT_ADDRESS = (process.env.SEAPORT_ADDRESS || "0x678748317e7fD5B7699D07e666087608B401cbFd").toLowerCase();
 
-// dripABI.json's drip() contract — CoreClashGame/backend/config.js hardcodes the same address.
-const DRIP_FUNDER_ADDRESS = process.env.DRIP_FUNDER_ADDRESS || "0x5c13dfF13885FbEc61207d52F992c55a5aa1908d";
 
 // Posts a Telegram alert, not a live UI update — same "sub-minute latency was never actually
 // needed" reasoning as marketplaceWatcher.js's own POLL_INTERVAL_MS, and shared across the burn/
@@ -94,7 +92,6 @@ export {
   CORE_WETN_POOL_ADDRESS,
   WETN_ADDRESS,
   SEAPORT_ADDRESS,
-  DRIP_FUNDER_ADDRESS,
   POLL_INTERVAL_MS,
   SWAP_POLL_INTERVAL_MS,
   LOOKBACK_BLOCKS,
