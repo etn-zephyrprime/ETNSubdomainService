@@ -1,0 +1,123 @@
+import { useEffect } from "react";
+import { useName, useNftMeta } from "../lib/hooks.js";
+import { shortAddr, fmtAmount, isRare, trait } from "../lib/format.js";
+import { EXPLORER_BASE_URL, TOKEN_LOGOS } from "../lib/config.js";
+
+export function Modal({ title, onClose, children, wide = false }) {
+  useEffect(() => {
+    const onKey = (e) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = "";
+    };
+  }, [onClose]);
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={`modal ${wide ? "modal-wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
+        <div className="modal-head">
+          <h2>{title}</h2>
+          <button className="icon-btn" onClick={onClose} aria-label="Close">
+            ✕
+          </button>
+        </div>
+        <div className="modal-body">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+/** Wallet shown by its .etn name when it has one. */
+export function Address({ address, you, link = true }) {
+  const name = useName(address);
+  if (!address) return <span className="muted">—</span>;
+  const label = name || shortAddr(address);
+  const isYou = you && address.toLowerCase() === you.toLowerCase();
+  const inner = (
+    <>
+      {label}
+      {isYou && <span className="you-tag">you</span>}
+    </>
+  );
+  return link ? (
+    <a className="addr" href={`${EXPLORER_BASE_URL}/address/${address}`} target="_blank" rel="noreferrer" title={address}>
+      {inner}
+    </a>
+  ) : (
+    <span className="addr" title={address}>
+      {inner}
+    </span>
+  );
+}
+
+export function TokenAmount({ token, amount, tokens }) {
+  const t = tokens?.find((x) => x.address.toLowerCase() === String(token || "").toLowerCase());
+  return (
+    <span className="token-amount">
+      {t && TOKEN_LOGOS[t.symbol] && <img src={TOKEN_LOGOS[t.symbol]} alt="" />}
+      {fmtAmount(amount, t?.decimals ?? 18)} {t?.symbol || "?"}
+    </span>
+  );
+}
+
+export function TxLink({ hash, children }) {
+  if (!hash) return null;
+  return (
+    <a className="tx-link" href={`${EXPLORER_BASE_URL}/tx/${hash}`} target="_blank" rel="noreferrer">
+      {children || "view tx"} ↗
+    </a>
+  );
+}
+
+export const Spinner = ({ small }) => <span className={`spinner ${small ? "spinner-sm" : ""}`} aria-label="Loading" />;
+
+export function Stats({ nft, compact }) {
+  const rows = [
+    ["ATK", trait(nft, "Attack")],
+    ["DEF", trait(nft, "Defense")],
+    ["VIT", trait(nft, "Vitality")],
+    ["AGI", trait(nft, "Agility")],
+    ["CORE", trait(nft, "CORE")],
+  ];
+  return (
+    <div className={`stats ${compact ? "stats-compact" : ""}`}>
+      {rows.map(([k, v]) => (
+        <span key={k}>
+          <b>{k}</b> {v}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** A card for an owned NFT (from /players/:addr/nfts). */
+export function NftCard({ nft, selected, disabled, onClick, slotLabel }) {
+  return (
+    <button type="button" className={`nft-card ${selected ? "selected" : ""} ${isRare(nft.background) ? "rare" : ""}`} disabled={disabled} onClick={onClick}>
+      {slotLabel && <span className="slot-badge">{slotLabel}</span>}
+      <img src={nft.image || "/img/CoreClashLogo.png"} alt={nft.name || `#${nft.tokenId}`} loading="lazy" onError={(e) => (e.currentTarget.src = "/img/CoreClashLogo.png")} />
+      <div className="nft-name">
+        {nft.name || "Unknown"} <span className="muted">#{nft.tokenId}</span>
+      </div>
+      <div className={`nft-bg ${isRare(nft.background) ? "rare-text" : ""}`}>{nft.background || "—"}</div>
+      <Stats nft={nft} compact />
+    </button>
+  );
+}
+
+/** Thumbnail for an NFT known only by contract + id (game cards). */
+export function NftThumb({ collection, tokenId, collections }) {
+  const meta = useNftMeta(collection, tokenId);
+  const col = collections?.find((c) => c.address.toLowerCase() === String(collection).toLowerCase());
+  return (
+    <div className={`nft-thumb ${isRare(bgOf(meta)) ? "rare" : ""}`} title={`${meta?.name || ""} #${tokenId} (${col?.key || "?"})`}>
+      <img src={meta?.image_http || "/img/CoreClashLogo.png"} alt="" loading="lazy" onError={(e) => (e.currentTarget.src = "/img/CoreClashLogo.png")} />
+      <span>{meta?.name || `#${tokenId}`}</span>
+    </div>
+  );
+}
+
+function bgOf(meta) {
+  return (meta?.attributes || []).find((a) => String(a.trait_type).toLowerCase() === "background")?.value;
+}

@@ -17,6 +17,7 @@ import { validateTeam } from "../services/coreClash/battle.js";
 import { loadTeam, listOwnedNfts, ipfsToHttp, getMetadataFor } from "../services/coreClash/metadata.js";
 import { computeStandings, weekOf, weekStart } from "../services/coreClash/standings.js";
 import * as db from "../db/coreClash.js";
+import { createPrimaryNameResolver } from "./primaryNameResolver.js";
 
 const router = express.Router();
 export const CORE_CLASH_AUTH_PURPOSE = "Core Clash";
@@ -46,6 +47,7 @@ export function publicGame(row) {
     amount1: String(row.amount1),
     token2: row.token2,
     amount2: row.amount2 != null ? String(row.amount2) : null,
+    commit1: row.commit1, // public on-chain anyway; lets player 1's browser find its local secret backup
     team1,
     team2: row.team2 ? parseJson(row.team2) : null,
     team1Revealed: row.team1_revealed,
@@ -117,8 +119,11 @@ router.get("/coreclash/config", async (req, res) => {
 
 /**
  * Player 1 asks for a commit for their hidden team. The backend checks the team (ownership, whitelisted
- * collections, team rules), generates the salt, stores it sealed, and returns only the commit to pass to
- * createGame / createLeagueGame. The player never sees or stores a salt.
+ * collections, team rules), generates the salt, stores it sealed, and returns the commit to pass to
+ * createGame / createLeagueGame. The salt is also returned, to player 1 only (it's their own secret — it
+ * only hides their team from player 2): the frontend keeps it silently in the browser as a fallback, so
+ * if this backend were ever down near the reveal deadline player 1 could still reveal themselves. The
+ * player never has to download, keep or upload anything.
  */
 router.post("/coreclash/commit", express.json(), async (req, res) => {
   const { wallet, signature, timestamp, nftContracts, nftIds } = req.body || {};
@@ -166,11 +171,64 @@ router.post("/coreclash/commit", express.json(), async (req, res) => {
     const salt = randomSalt();
     const commit1 = computeCommit({ chainId: CHAIN_ID, gameAddress: GAME_ADDRESS, player: ethers.getAddress(wallet), salt, nftContracts: contracts, nftIds: ids });
     await db.insertCommit({ commit1, player: wallet, sealed: sealSecret(SALT_KEY_HEX, { salt, nftContracts: contracts, nftIds: ids }) });
-    res.json({ commit: commit1 });
+    res.json({ commit: commit1, salt: salt.toString() });
   } catch (err) {
     console.error("[CoreClash V2] /commit failed:", err.message);
     res.status(502).json({ error: "Couldn't prepare your team — please try again" });
   }
+});
+
+/**
+ * Checks a team against the team rules (same code the resolver uses) — the frontend calls this before
+ * player 2 joins, since breaking a rule means forfeiting and the contract can't see metadata.
+ */
+router.post("/coreclash/check-team", express.json(), async (req, res) => {
+  const { nftContracts, nftIds } = req.body || {};
+  if (!Array.isArray(nftContracts) || !Array.isArray(nftIds) || nftContracts.length !== 3 || nftIds.length !== 3) {
+    return res.status(400).json({ error: "Pick exactly 3 NFTs" });
+  }
+  if (nftIds.some((id) => !/^\d{1,78}$/.test(String(id))) || nftContracts.some((c) => !ethers.isAddress(String(c)))) {
+    return res.status(400).json({ error: "Invalid NFT contract or token id" });
+  }
+  for (const c of nftContracts) {
+    const compromised = COMPROMISED_COLLECTIONS[String(c).toLowerCase()];
+    if (compromised) return res.json({ valid: false, reason: `${compromised} NFTs are no longer part of Core Clash` });
+    if (!COLLECTION_BY_ADDRESS[String(c).toLowerCase()]) return res.json({ valid: false, reason: `Not a Core Clash collection: ${c}` });
+  }
+  const seen = new Set(nftContracts.map((c, i) => `${String(c).toLowerCase()}:${nftIds[i]}`));
+  if (seen.size !== 3) return res.json({ valid: false, reason: "The same NFT can't be picked twice" });
+  try {
+    const check = validateTeam(await loadTeam(nftContracts, nftIds));
+    res.json({ valid: check.valid, reason: check.reason });
+  } catch {
+    res.status(502).json({ error: "Couldn't load NFT metadata — please try again" });
+  }
+});
+
+// .etn names for wallets shown in the game (players, winners, standings). Cached an hour per address.
+const NAME_TTL_MS = 3600_000;
+const nameCache = new Map();
+let resolveName = null;
+router.get("/coreclash/names", async (req, res) => {
+  const addrs = [...new Set(String(req.query.addresses || "").split(",").map((a) => a.trim().toLowerCase()).filter((a) => ethers.isAddress(a)))].slice(0, 50);
+  resolveName ??= createPrimaryNameResolver(getProvider(), process.env.REVERSE_REGISTRAR_ADDRESS || "0xFBB14eDBD8D3f6E7BB240bFA388f6582df0d8E7A");
+  const out = {};
+  await Promise.all(
+    addrs.map(async (a) => {
+      const hit = nameCache.get(a);
+      if (hit && Date.now() - hit.at < NAME_TTL_MS) return void (out[a] = hit.name);
+      try {
+        const name = await resolveName(ethers.getAddress(a));
+        const isName = name && !/\.\.\./.test(name); // the resolver falls back to a shortened address
+        nameCache.set(a, { name: isName ? name : null, at: Date.now() });
+        if (nameCache.size > 5000) nameCache.delete(nameCache.keys().next().value);
+        out[a] = isName ? name : null;
+      } catch {
+        out[a] = null;
+      }
+    })
+  );
+  res.json({ names: out });
 });
 
 router.get("/coreclash/games", async (req, res) => {
@@ -230,6 +288,7 @@ router.get("/coreclash/league", async (req, res) => {
     }
     res.json({
       week,
+      chainNow: nowS, // the contract's clock: the countdown runs against this, not the visitor's device clock
       startsAt: new Date(weekStart(week) * 1000).toISOString(),
       endsAt: new Date(weekStart(week + 1) * 1000).toISOString(),
       finalized: !!finalizedRow?.finalized,
