@@ -67,7 +67,7 @@ async function applyLog(log, parsed, announce) {
       await db.applyGameCancelled({ gameId, at, txHash });
       return recent ? async () => announceCancelled(await db.getGame(gameId)) : null;
     case "WeekPotPaid":
-      await db.applyWeekPotPaid({ week: Number(a.week), token: a.token, pot: a.pot, prizes: [...a.prizes], treasuryShare: a.treasuryShare, rolledOver: a.rolledOver });
+      await db.applyWeekPotPaid({ week: Number(a.week), token: a.token, pot: a.pot, prizes: [...a.prizes], burned: a.burned, marketingShare: a.marketingShare, rolledOver: a.rolledOver });
       return null;
     case "WeekFinalized":
       await db.applyWeekFinalized({ week: Number(a.week), top: [...a.top], at, txHash });

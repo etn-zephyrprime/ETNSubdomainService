@@ -281,7 +281,7 @@ router.get("/coreclash/league", async (req, res) => {
     const finalizedRow = await db.getLeagueWeek(week);
     let pots;
     if (finalizedRow?.finalized) {
-      pots = (await db.getLeaguePots(week)).map((p) => ({ token: p.token, pot: String(p.pot), prizes: parseJson(p.prizes), treasuryShare: String(p.treasury_share), rolledOver: String(p.rolled_over) }));
+      pots = (await db.getLeaguePots(week)).map((p) => ({ token: p.token, pot: String(p.pot), prizes: parseJson(p.prizes), burned: String(p.burned), marketingShare: String(p.marketing_share), rolledOver: String(p.rolled_over) }));
     } else {
       const [tokens, amounts] = await getGameContract().weekPots(week);
       pots = tokens.map((t, i) => ({ token: t.toLowerCase(), pot: amounts[i].toString() }));
