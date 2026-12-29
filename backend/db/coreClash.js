@@ -212,12 +212,12 @@ export async function applyWeekFinalized({ week, top, at, txHash }) {
   );
 }
 
-export async function applyWeekPotPaid({ week, token, pot, prizes, treasuryShare, rolledOver }) {
+export async function applyWeekPotPaid({ week, token, pot, prizes, burned, marketingShare, rolledOver }) {
   await query(
-    `INSERT INTO coreclash_league_pots (week, token, pot, prizes, treasury_share, rolled_over) VALUES ($1, $2, $3, $4, $5, $6)
+    `INSERT INTO coreclash_league_pots (week, token, pot, prizes, burned, marketing_share, rolled_over) VALUES ($1, $2, $3, $4, $5, $6, $7)
      ON CONFLICT (week, token) DO UPDATE SET pot = EXCLUDED.pot, prizes = EXCLUDED.prizes,
-       treasury_share = EXCLUDED.treasury_share, rolled_over = EXCLUDED.rolled_over`,
-    [week, lc(token), String(pot), JSON.stringify(prizes.map(String)), String(treasuryShare), String(rolledOver)]
+       burned = EXCLUDED.burned, marketing_share = EXCLUDED.marketing_share, rolled_over = EXCLUDED.rolled_over`,
+    [week, lc(token), String(pot), JSON.stringify(prizes.map(String)), String(burned), String(marketingShare), String(rolledOver)]
   );
 }
 

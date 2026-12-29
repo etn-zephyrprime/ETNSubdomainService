@@ -108,6 +108,6 @@ export async function announceStandings({ week, standings, pots, final = false, 
       : ["No wins yet — the top 3 spots are wide open!"];
   }
   const title = final ? `🏁 <b>Core Clash League — week ${escapeHtml(week)} final</b>` : `📊 <b>Core Clash League — this week</b>`;
-  const footer = final ? "\nPrizes are being sent to the winners." : `\nPot: <b>${escapeHtml(potLine)}</b>\nTop 3 win 60% / 20% / 10% of the pot. <a href="${GAME_URL}">Play now</a>`;
+  const footer = final ? "\nPrizes are being sent to the winners." : `\nPot: <b>${escapeHtml(potLine)}</b>\nTop 3 win 60% / 20% / 10% of the pot, 5% is burned. <a href="${GAME_URL}">Play now</a>`;
   await post(`${title}\n\n${lines.join("\n")}\n${footer}`);
 }

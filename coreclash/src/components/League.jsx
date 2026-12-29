@@ -146,7 +146,7 @@ export function League({ cfg, wallet }) {
               <li>Every league battle adds both entries to the week's pot. Entries are matched by USD value, so CORE and CLUB players compete on one leaderboard.</li>
               <li>Most wins at the end of the week (Monday 00:00 UTC) wins. Ties are broken by fewer games played, then by who reached their total first.</li>
               <li>Only {data.maxCountedWinsPerOpponent} wins against the same opponent count per week — beat lots of players, not one.</li>
-              <li>1st 60%, 2nd 20%, 3rd 10%; the remaining 10% goes to the Planet Zephyros treasury. An unfilled place rolls into the next week's pot.</li>
+              <li>1st 60%, 2nd 20%, 3rd 10%; 5% is burned (CORE is destroyed, CLUB goes to the dead address) and 5% funds Planet Zephyros marketing. An unfilled place rolls into the next week's pot.</li>
               <li>Prizes are sent to winners' wallets automatically — nothing to claim.</li>
             </ul>
           </details>

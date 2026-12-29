@@ -2,7 +2,7 @@
 //
 // Weekly league automation (anyone may do all of this on-chain; the backend just makes sure it happens):
 //   - finalize each finished week (in batches, CoreClashGameV2.finalizeWeek),
-//   - claim prizes for the winners and the treasury (claimPrize sends to the account, never to the caller),
+//   - claim prizes for the winners and the marketing wallet's share (claimPrize sends to the account, never to the caller),
 //   - daily standings post at 18:00 UTC, and the final result once a week is finalized —
 //     both into the Core Clash game topic (announcements.js).
 import { ethers } from "ethers";
@@ -45,8 +45,8 @@ async function claimPrizes(currentWeek) {
   const game = getGameContract(getResolverWallet());
   const read = getGameContract();
   const tokens = await read.leagueTokens();
-  const treasury = await read.leagueTreasury();
-  const accounts = new Set([treasury.toLowerCase()]);
+  const marketing = await read.marketingWallet();
+  const accounts = new Set([marketing.toLowerCase()]);
   // Winners are read from the contract, not the index: a week finalized earlier in this same pass isn't
   // indexed yet, and its winners shouldn't have to wait for the next pass to be paid.
   for (let w = Math.max(currentWeek - CLAIM_LOOKBACK_WEEKS, 0); w < currentWeek; w++) {

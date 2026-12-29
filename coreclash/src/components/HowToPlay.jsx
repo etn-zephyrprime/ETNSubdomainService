@@ -17,11 +17,11 @@ export function HowToPlay({ cfg }) {
         <h3>2. Create or join a clash</h3>
         <p>
           <b>League</b>: pay a small entry (the same USD value in CORE or CLUB) into the weekly pot. Most wins by Monday 00:00 UTC takes 60% /
-          20% / 10%.
+          20% / 10%; 5% of every pot is burned and 5% funds marketing.
         </p>
         <p>
-          <b>Staked</b>: stake any amount of CORE or CLUB; your opponent matches it in the same token. Winner takes the pot (a {cfg ? cfg.feeBps / 100 : 5}% fee applies
-          to bigger pots).
+          <b>Staked</b>: stake any amount of CORE or CLUB; your opponent matches it in the same token. Winner takes the pot (a {cfg ? cfg.feeBps / 100 : 4}% fee applies
+          to bigger pots: half is burned, half funds marketing).
         </p>
         <p>Creating a clash keeps your team hidden. Joining shows your team openly — that&apos;s the trade for choosing your opponent.</p>
       </section>
