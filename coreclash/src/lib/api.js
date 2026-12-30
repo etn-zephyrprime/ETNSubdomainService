@@ -26,6 +26,7 @@ export const api = {
   games: (params = {}) => request(`/games?${new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== ""))}`),
   game: (id) => request(`/games/${id}`),
   league: (week) => request(`/league${week != null ? `?week=${week}` : ""}`),
+  leagueHistory: (limit = 52) => request(`/league/history?limit=${limit}`),
   prices: () => request("/prices"),
   nfts: (address) => request(`/players/${address}/nfts`),
   checkTeam: (nftContracts, nftIds) => post("/check-team", { nftContracts, nftIds }),

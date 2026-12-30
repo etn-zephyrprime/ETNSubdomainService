@@ -280,3 +280,10 @@ test("created / joined cards: render PNGs (no NFT images involved)", async () =>
     assert.equal(png.readUInt32BE(16), CARD_W);
   }
 });
+
+test("league standings / final cards: render PNGs", async () => {
+  const { renderStandingsCard, renderFinalCard } = await import("../services/coreClash/battleCard.js");
+  const a = await renderStandingsCard({ title: "LEAGUE STANDINGS", subtitle: "Week of 4 Jan – 10 Jan 2027", rows: [{ rank: 1, name: "a.etn", wins: 3, games: 4 }], potLines: ["10 CORE"], endsIn: "2d 0h" });
+  const b = await renderFinalCard({ title: "LEAGUE WEEK FINAL", places: [{ name: "a.etn", prize: "6 CORE" }, { name: null, prize: "" }, { name: null, prize: "" }], potLines: ["10 CORE"] });
+  for (const png of [a, b]) assert.equal(png.subarray(1, 4).toString(), "PNG");
+});

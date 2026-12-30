@@ -304,6 +304,31 @@ router.get("/coreclash/league", async (req, res) => {
   }
 });
 
+// Every finalized week's top 3 and what each place won, newest first (?limit=1..104, default 52).
+router.get("/coreclash/league/history", async (req, res) => {
+  try {
+    const limit = Math.min(Math.max(parseInt(req.query.limit || "52", 10) || 52, 1), 104);
+    const rows = await db.listFinalizedWeeksWithPots(limit);
+    res.json({
+      weeks: rows.map((r) => {
+        const week = Number(r.week);
+        const pots = parseJson(r.pots) || [];
+        return {
+          week,
+          startsAt: new Date(weekStart(week) * 1000).toISOString(),
+          endsAt: new Date(weekStart(week + 1) * 1000).toISOString(),
+          finalizedAt: r.finalized_at,
+          top: parseJson(r.top) || [],
+          prizes: pots.map((p) => ({ token: String(p.token).toLowerCase(), pot: String(p.pot), prizes: (parseJson(p.prizes) || []).map(String) })),
+        };
+      }),
+    });
+  } catch (err) {
+    console.error("[CoreClash V2] /league/history failed:", err.message);
+    res.status(502).json({ error: "Couldn't load the league history" });
+  }
+});
+
 router.get("/coreclash/prices", async (req, res) => {
   try {
     const c = getGameContract();

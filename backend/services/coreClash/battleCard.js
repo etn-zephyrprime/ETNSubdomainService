@@ -420,3 +420,198 @@ export async function renderJoinedCard({ title, subtitle, left, right, leftStake
   await drawStake(ctx, rightStake, SIDE_X.right + PANEL_W / 2, PANEL_Y + PANEL_H - 58);
   return canvas.toBuffer("image/png");
 }
+
+// ---------------------------------------------------------------- league standings (text + shapes only)
+
+const MEDAL_COLORS = ["#e8bf4c", "#c9d1d9", "#cd7f45"]; // gold, silver, bronze
+
+function medal(ctx, rank, cx, cy, r = 20) {
+  const color = MEDAL_COLORS[rank - 1];
+  ctx.save();
+  if (color) {
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 14;
+    ctx.fillStyle = color;
+  } else {
+    ctx.fillStyle = "#1d2420";
+  }
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = color ? "#0a0d0b" : "#9aa39d";
+  ctx.font = `bold ${Math.round(r * 0.95)}px "CC Orbitron"`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(String(rank), cx, cy + 1);
+  ctx.restore();
+}
+
+function sidePanel(ctx, x, y, w, h, accent = GREEN) {
+  ctx.save();
+  ctx.fillStyle = "rgba(15,15,15,0.82)";
+  roundRect(ctx, x, y, w, h, 6);
+  ctx.fill();
+  ctx.strokeStyle = "#2b2f2c";
+  ctx.lineWidth = 1.5;
+  roundRect(ctx, x, y, w, h, 6);
+  ctx.stroke();
+  ctx.restore();
+  brackets(ctx, x - 1, y - 1, w + 2, h + 2, accent);
+}
+
+function label(ctx, text, x, y, align = "left", color = "#6f7a73") {
+  ctx.font = `bold 13px "CC Orbitron"`;
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  ctx.textBaseline = "alphabetic";
+  ctx.fillText(text, x, y);
+}
+
+/** Right-hand info column: pot lines, prize split, and a footer (countdown or "prizes sent"). */
+function drawLeagueInfo(ctx, { potLines, footerLabel, footerText }) {
+  const x = 860, y = 128, w = 380, h = 452;
+  sidePanel(ctx, x, y, w, h, GOLD);
+  label(ctx, "PRIZE POT", x + 28, y + 44);
+  ctx.font = `bold 30px "CC Orbitron"`;
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  const lines = potLines.length ? potLines : ["Empty"];
+  lines.slice(0, 3).forEach((t, i) => glowText(ctx, fitText(ctx, t, w - 56), x + 28, y + 88 + i * 42, "rgba(24,187,26,0.6)", [8]));
+  const sy = y + 88 + Math.min(lines.length, 3) * 42 + 18;
+  label(ctx, "PRIZE SPLIT", x + 28, sy);
+  ["60%", "20%", "10%"].forEach((pct, i) => {
+    const cx = x + 48 + i * 112;
+    medal(ctx, i + 1, cx, sy + 36, 16);
+    ctx.font = `bold 22px "CC Orbitron"`;
+    ctx.fillStyle = MEDAL_COLORS[i];
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(pct, cx + 24, sy + 37);
+  });
+  ctx.font = `bold 16px "CC Exo"`;
+  ctx.fillStyle = "#9aa39d";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillText("5% burned · 5% marketing", x + 28, sy + 88);
+  label(ctx, footerLabel, x + 28, y + h - 70);
+  ctx.font = `bold 30px "CC Orbitron"`;
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "left";
+  glowText(ctx, fitText(ctx, footerText, w - 56), x + 28, y + h - 30, "rgba(24,187,26,0.7)", [10]);
+}
+
+/**
+ * Daily standings: a league table (top 8) + pot / split / countdown column.
+ * @param {{title:string, subtitle?:string, rows:Array<{rank:number|null, name:string, wins:number, games:number}>, potLines:string[], endsIn:string}} p
+ * @returns {Promise<Buffer>} PNG
+ */
+export async function renderStandingsCard({ title, subtitle, rows, potLines, endsIn }) {
+  const canvas = createCanvas(CARD_W, CARD_H);
+  const ctx = canvas.getContext("2d");
+  drawBackdrop(ctx, { x: 1050, y: 300, color: "rgba(232,191,76,0.10)" });
+  await drawHeader(ctx, title, subtitle);
+
+  const x = 40, y = 128, w = 796, h = 452;
+  sidePanel(ctx, x, y, w, h);
+  const colWins = x + w - 210, colGames = x + w - 70;
+  label(ctx, "#", x + 46, y + 40, "center");
+  label(ctx, "PLAYER", x + 92, y + 40);
+  label(ctx, "WINS", colWins, y + 40, "center");
+  label(ctx, "PLAYED", colGames, y + 40, "center");
+  const shown = rows.filter((r) => r.rank).slice(0, 8);
+  if (shown.length === 0) {
+    ctx.font = `bold 26px "CC Exo"`;
+    ctx.fillStyle = "#9aa39d";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("No wins yet — the top 3 spots are wide open!", x + w / 2, y + h / 2);
+  }
+  const rowH = 48;
+  shown.forEach((r, i) => {
+    const ry = y + 62 + i * rowH;
+    if (r.rank <= 3) {
+      ctx.save();
+      ctx.fillStyle = "rgba(232,191,76,0.06)";
+      roundRect(ctx, x + 14, ry, w - 28, rowH - 6, 4);
+      ctx.fill();
+      ctx.restore();
+    } else if (i % 2 === 1) {
+      ctx.fillStyle = "rgba(255,255,255,0.02)";
+      ctx.fillRect(x + 14, ry, w - 28, rowH - 6);
+    }
+    const cy = ry + (rowH - 6) / 2;
+    medal(ctx, r.rank, x + 46, cy, 17);
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.font = `bold 24px "CC Exo"`;
+    ctx.fillStyle = r.rank <= 3 ? "#ffffff" : "#cfd8d2";
+    ctx.fillText(fitText(ctx, r.name, colWins - x - 160), x + 92, cy + 1);
+    ctx.textAlign = "center";
+    ctx.font = `bold 24px "CC Orbitron"`;
+    ctx.fillStyle = r.rank <= 3 ? MEDAL_COLORS[r.rank - 1] : "#ffffff";
+    ctx.fillText(String(r.wins), colWins, cy + 1);
+    ctx.font = `bold 20px "CC Orbitron"`;
+    ctx.fillStyle = "#9aa39d";
+    ctx.fillText(String(r.games), colGames, cy + 1);
+  });
+
+  drawLeagueInfo(ctx, { potLines, footerLabel: "WEEK ENDS IN", footerText: endsIn });
+  return canvas.toBuffer("image/png");
+}
+
+/**
+ * Final result of a week: podium (2nd · 1st · 3rd) with each place's prize, + the pot column.
+ * @param {{title:string, subtitle?:string, places:Array<{name:string|null, prize:string}>, potLines:string[]}} p
+ *   places[i] = 1st/2nd/3rd; name null = unfilled (rolled over)
+ * @returns {Promise<Buffer>} PNG
+ */
+export async function renderFinalCard({ title, subtitle, places, potLines }) {
+  const canvas = createCanvas(CARD_W, CARD_H);
+  const ctx = canvas.getContext("2d");
+  drawBackdrop(ctx, { x: 438, y: 330, color: "rgba(232,191,76,0.16)" });
+  await drawHeader(ctx, title, subtitle);
+
+  const x = 40, y = 128, w = 796, h = 452;
+  sidePanel(ctx, x, y, w, h, GOLD);
+  const order = [1, 0, 2]; // 2nd, 1st, 3rd left to right
+  const colW = 236, gap = 18, baseY = y + h - 34;
+  const heights = [300, 230, 190]; // by place: 1st tallest, then 2nd, then 3rd
+  order.forEach((place, col) => {
+    const px = x + (w - (colW * 3 + gap * 2)) / 2 + col * (colW + gap);
+    const ph = heights[place];
+    const top = baseY - ph;
+    const p = places[place] || { name: null, prize: "" };
+    const color = MEDAL_COLORS[place];
+    ctx.save();
+    const g = ctx.createLinearGradient(0, top, 0, baseY);
+    g.addColorStop(0, place === 0 ? "rgba(232,191,76,0.22)" : "rgba(255,255,255,0.06)");
+    g.addColorStop(1, "rgba(255,255,255,0.01)");
+    ctx.fillStyle = g;
+    roundRect(ctx, px, top, colW, ph, 6);
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = place === 0 ? 3 : 2;
+    if (place === 0) { ctx.shadowColor = color; ctx.shadowBlur = 20; }
+    roundRect(ctx, px, top, colW, ph, 6);
+    ctx.stroke();
+    ctx.restore();
+    medal(ctx, place + 1, px + colW / 2, top, place === 0 ? 30 : 24);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.font = `bold ${place === 0 ? 28 : 24}px "CC Exo"`;
+    ctx.fillStyle = p.name ? "#ffffff" : "#6f7a73";
+    ctx.fillText(fitText(ctx, p.name || "Unfilled", colW - 24), px + colW / 2, top + 72);
+    ctx.font = `bold 16px "CC Exo"`;
+    ctx.fillStyle = "#9aa39d";
+    const prizeLines = p.name ? String(p.prize || "").split(" + ").filter(Boolean) : ["Rolled into next week"];
+    prizeLines.slice(0, 3).forEach((t, i) => {
+      ctx.font = p.name ? `bold 19px "CC Orbitron"` : `bold 16px "CC Exo"`;
+      ctx.fillStyle = p.name ? color : "#6f7a73";
+      ctx.fillText(fitText(ctx, t, colW - 24), px + colW / 2, top + 110 + i * 28);
+    });
+  });
+
+  drawLeagueInfo(ctx, { potLines, footerLabel: "STATUS", footerText: "Prizes sent" });
+  return canvas.toBuffer("image/png");
+}

@@ -9,7 +9,8 @@
 // would be noise, so they're gone. A player 1 who never revealed shows up as a forfeit result instead.
 import { ethers } from "ethers";
 import { sendCoreClashMessage, sendCoreClashPhoto, escapeHtml, coreClashBotConfigured } from "../../utils/coreClashTelegram.js";
-import { renderBattleCard, renderCreatedCard, renderJoinedCard, roundScore } from "./battleCard.js";
+import { renderBattleCard, renderCreatedCard, renderJoinedCard, renderStandingsCard, renderFinalCard, roundScore } from "./battleCard.js";
+import { weekStart } from "./standings.js";
 import { getMetadataFor } from "./metadata.js";
 import { createPrimaryNameResolver } from "../../utils/primaryNameResolver.js";
 import { getProvider } from "./chain.js";
@@ -173,27 +174,54 @@ export async function announceCancelled(game) {
   await post(`❌ <b>${modeLabel(game.mode)} #${escapeHtml(game.game_id)}</b> cancelled`);
 }
 
-/** standings: computeStandings() output; pots: [{ token, pot }] (raw amounts). */
+const isZeroAddr = (a) => !a || /^0x0+$/i.test(a);
+
+/** "5 Jan – 11 Jan 2027" for a league week (Monday 00:00 UTC to the next Monday). */
+function weekRange(week) {
+  const fmt = (d, year) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(year ? { year: "numeric" } : {}), timeZone: "UTC" });
+  const start = new Date(weekStart(week) * 1000);
+  const end = new Date((weekStart(week + 1) - 1) * 1000);
+  return `${fmt(start)} – ${fmt(end, true)}`;
+}
+
+/** "2d 14h" / "5h 20m" until `toS` (unix seconds). */
+function timeUntil(toS, nowS = Math.floor(Date.now() / 1000)) {
+  const s = Math.max(0, toS - nowS);
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return d > 0 ? `${d}d ${h}h` : `${h}h ${m}m`;
+}
+
+/** standings: computeStandings() output; pots: [{ token, pot }] (raw amounts). Posted with a picture: the
+ *  league table (daily) or the podium (final) — text and shapes only, rendered in memory, never stored. */
 export async function announceStandings({ week, standings, pots, final = false, top = null, prizesByToken = null }) {
   if (!coreClashBotConfigured()) return; // don't spend ENS lookups on a message that won't be sent
   const medals = ["🥇", "🥈", "🥉"];
-  const potLine = pots.filter((p) => BigInt(String(p.pot).split(".")[0]) > 0n).map((p) => amount(p.token, p.pot)).join(" + ") || "empty";
+  const livePots = pots.filter((p) => BigInt(String(p.pot).split(".")[0]) > 0n);
+  const potLines = livePots.map((p) => amount(p.token, p.pot));
+  const potLine = potLines.join(" + ") || "empty";
   let lines;
+  let render;
   if (final && top) {
-    lines = await Promise.all(
-      top.map(async (addr, i) => {
-        if (!addr || /^0x0+$/.test(addr)) return `${medals[i]} — unfilled (rolls into next week)`;
-        const prize = (prizesByToken || []).map((p) => amount(p.token, p.prizes[i])).join(" + ");
-        return `${medals[i]} <b>${escapeHtml(await nameOf(addr))}</b>${prize ? ` — ${escapeHtml(prize)}` : ""}`;
-      })
+    const places = await Promise.all(
+      top.map(async (addr, i) => ({
+        name: isZeroAddr(addr) ? null : await nameOf(addr),
+        prize: (prizesByToken || []).filter((p) => p.prizes?.[i] && BigInt(String(p.prizes[i])) > 0n).map((p) => amount(p.token, p.prizes[i])).join(" + "),
+      }))
     );
+    lines = places.map((p, i) => (p.name ? `${medals[i]} <b>${escapeHtml(p.name)}</b>${p.prize ? ` — ${escapeHtml(p.prize)}` : ""}` : `${medals[i]} — unfilled (rolls into next week)`));
+    render = () => renderFinalCard({ title: "LEAGUE WEEK FINAL", subtitle: weekRange(week), places, potLines });
   } else {
-    const ranked = standings.filter((s) => s.rank).slice(0, 5);
-    lines = ranked.length
-      ? await Promise.all(ranked.map(async (s, i) => `${medals[i] || `${i + 1}.`} <b>${escapeHtml(await nameOf(s.address))}</b> — ${s.wins} win${s.wins === 1 ? "" : "s"} (${s.games} played)`))
+    const ranked = standings.filter((s) => s.rank);
+    const rows = await Promise.all(ranked.slice(0, 8).map(async (s) => ({ rank: s.rank, name: await nameOf(s.address), wins: s.wins, games: s.games })));
+    lines = rows.length
+      ? rows.slice(0, 5).map((r, i) => `${medals[i] || `${i + 1}.`} <b>${escapeHtml(r.name)}</b> — ${r.wins} win${r.wins === 1 ? "" : "s"} (${r.games} played)`)
       : ["No wins yet — the top 3 spots are wide open!"];
+    render = () =>
+      renderStandingsCard({ title: "LEAGUE STANDINGS", subtitle: `Week of ${weekRange(week)}`, rows, potLines, endsIn: timeUntil(weekStart(week + 1)) });
   }
-  const title = final ? `🏁 <b>Core Clash League — week ${escapeHtml(week)} final</b>` : `📊 <b>Core Clash League — this week</b>`;
+  const title = final
+    ? `🏁 <b>Core Clash League — final results</b>\n${escapeHtml(weekRange(week))}`
+    : `📊 <b>Core Clash League — this week</b>\n${escapeHtml(weekRange(week))} · ends in ${escapeHtml(timeUntil(weekStart(week + 1)))}`;
   const footer = final ? "\nPrizes are being sent to the winners." : `\nPot: <b>${escapeHtml(potLine)}</b>\nTop 3 win 60% / 20% / 10% of the pot, 5% is burned. <a href="${GAME_URL}">Play now</a>`;
-  await post(`${title}\n\n${lines.join("\n")}\n${footer}`);
+  await postWithImage(`${title}\n\n${lines.join("\n")}\n${footer}`, render, `core-clash-league-${week}${final ? "-final" : ""}.png`);
 }

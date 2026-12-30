@@ -154,7 +154,82 @@ export function League({ cfg, wallet }) {
           {wallet.isConnected && <MyClaimable cfg={cfg} wallet={wallet} />}
         </>
       )}
+      <PastWinners
+        cfg={cfg}
+        wallet={wallet}
+        onOpenWeek={(w) => {
+          setWeek(liveWeek != null && w >= liveWeek ? null : w);
+          document.querySelector(".league")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }}
+      />
     </section>
+  );
+}
+
+const HISTORY_PAGE = 8;
+
+/** Every finished week's top 3 and what each place won, newest first. Click a week to open its full table. */
+function PastWinners({ cfg, wallet, onOpenWeek }) {
+  const [data, error] = usePolling(() => api.leagueHistory(52), 5 * 60_000, []);
+  const [shown, setShown] = useState(HISTORY_PAGE);
+  const weeks = data?.weeks || [];
+  const tokenOrder = (addr) => {
+    const i = cfg.tokenList.findIndex((t) => t.address.toLowerCase() === String(addr).toLowerCase());
+    return i < 0 ? 99 : i;
+  };
+  const prizeText = (w, i) =>
+    [...w.prizes]
+      .sort((x, y) => tokenOrder(x.token) - tokenOrder(y.token))
+      .filter((p) => p.prizes?.[i] && BigInt(p.prizes[i]) > 0n)
+      .map((p) => {
+        const t = cfg.tokenList.find((x) => x.address.toLowerCase() === p.token.toLowerCase());
+        return `${fmtAmount(p.prizes[i], t?.decimals)} ${t?.symbol || ""}`;
+      })
+      .join(" + ");
+  const range = (w) => {
+    const f = (iso, year) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(year ? { year: "numeric" } : {}), timeZone: "UTC" });
+    return `${f(w.startsAt)} – ${f(new Date(new Date(w.endsAt).getTime() - 1000).toISOString(), true)}`;
+  };
+
+  return (
+    <div className="past-winners">
+      <h3>Past winners</h3>
+      {error && <div className="error">{error}</div>}
+      {!data && !error && (
+        <div className="center muted">
+          <Spinner /> Loading…
+        </div>
+      )}
+      {data && weeks.length === 0 && <div className="muted">No finished weeks yet — the first week's winners will appear here.</div>}
+      <div className="history-list">
+        {weeks.slice(0, shown).map((w) => (
+          <div key={w.week} className="history-week">
+            <button type="button" className="history-head" onClick={() => onOpenWeek(w.week)} title="Open this week's full table">
+              <span>Week of {range(w)}</span>
+              <span className="muted small">full table →</span>
+            </button>
+            {w.top.map((a, i) => (
+              <div key={i} className={`history-row place-${i + 1}`}>
+                <span className="medal">{MEDALS[i]}</span>
+                {/^0x0{40}$/i.test(a) ? (
+                  <span className="muted">unfilled — rolled over</span>
+                ) : (
+                  <>
+                    <Address address={a} you={wallet.address} />
+                    <span className="prize">{prizeText(w, i)}</span>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+      {weeks.length > shown && (
+        <button type="button" className="btn-secondary" onClick={() => setShown((n) => n + HISTORY_PAGE)}>
+          Show older weeks
+        </button>
+      )}
+    </div>
   );
 }
 

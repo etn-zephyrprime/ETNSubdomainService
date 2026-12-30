@@ -3,7 +3,8 @@
 // Weekly league automation (anyone may do all of this on-chain; the backend just makes sure it happens):
 //   - finalize each finished week (in batches, CoreClashGameV2.finalizeWeek),
 //   - claim prizes for the winners and the marketing wallet's share (claimPrize sends to the account, never to the caller),
-//   - daily standings post at 18:00 UTC, and the final result once a week is finalized —
+//   - daily standings post at 00:00 UTC (not Mondays: the week has just rolled over, and the final-result
+//     post for the week that ended goes out instead), and the final result once a week is finalized —
 //     both into the Core Clash game topic (announcements.js).
 import { ethers } from "ethers";
 import { getGameContract, getResolverWallet, getProvider } from "./chain.js";
@@ -13,7 +14,7 @@ import { announceStandings } from "./announcements.js";
 
 const FINALIZE_BATCH = 200;
 const CLAIM_LOOKBACK_WEEKS = 8;
-const STANDINGS_HOUR_UTC = 18;
+const STANDINGS_HOUR_UTC = 0;
 const STANDINGS_STATE_ID = "standings-post-day";
 
 async function finalizeWeeks(currentWeek) {
@@ -79,6 +80,7 @@ async function postFinalResults() {
 async function postDailyStandings(nowS, currentWeek) {
   const now = new Date(nowS * 1000);
   if (now.getUTCHours() !== STANDINGS_HOUR_UTC) return;
+  if (now.getUTCDay() === 1) return; // Monday 00:00: a brand-new empty week — the final-result post covers it
   const day = Number(now.toISOString().slice(0, 10).replaceAll("-", ""));
   if ((await db.getIndexerBlock(STANDINGS_STATE_ID)) === day) return;
   await db.setIndexerBlock(STANDINGS_STATE_ID, day); // mark first: never double-post on a crash mid-send
