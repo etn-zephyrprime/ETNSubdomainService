@@ -304,7 +304,7 @@ test("NFT thumbnails: shrinks to 256px JPEG, never upscales", async () => {
   assert.equal(small.width, 100);
 });
 
-test("league battle names: Week 1 = launch week (28 Dec 2026), 'WkN Battle M' tags", async () => {
+test("league battle names: Week 1 = launch week (28 Dec 2026), named by join week", async () => {
   const { leagueWeekNumber, battleTag, LEAGUE_WEEK_ONE } = await import("../services/coreClash/battleLabels.js");
   const { weekOf } = await import("../services/coreClash/standings.js");
   assert.equal(LEAGUE_WEEK_ONE, weekOf(Date.UTC(2026, 11, 29, 21, 47) / 1000)); // V2 deploy block time
@@ -312,4 +312,8 @@ test("league battle names: Week 1 = launch week (28 Dec 2026), 'WkN Battle M' ta
   assert.equal(leagueWeekNumber(LEAGUE_WEEK_ONE + 3), 4);
   assert.equal(battleTag({ game_id: 12 }, { week: 2, battle: 3 }), "Wk2 Battle 3");
   assert.equal(battleTag({ game_id: 12 }, null), "#12");
+  const { battleName } = await import("../../coreclash/src/lib/battleName.js");
+  assert.equal(battleName({ id: 4, mode: "league", joinedAt: null, leagueLabel: null }), "Open");
+  assert.equal(battleName({ id: 4, mode: "league", joinedAt: "x", leagueLabel: { week: 2, battle: 1 } }), "Wk2 Battle 1");
+  assert.equal(battleName({ id: 3, mode: "staked" }), "#3");
 });

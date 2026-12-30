@@ -60,10 +60,14 @@ async function postWithImage(caption, render, filename) {
   }
 }
 
-/** { caption: "League · Wk1 Battle 2" / "Staked battle #5", card: "LEAGUE WK1 BATTLE 2" (the title font has no "·") / "STAKED BATTLE #5" } */
+/** { caption: "League · Wk1 Battle 2" / "Staked battle #5", card: "LEAGUE WK1 BATTLE 2" (the title font has no "·") / "STAKED BATTLE #5" }.
+ *  A league battle is only numbered once it's joined; before that it's "New league battle". */
 async function battleNames(game) {
-  const label = game.mode === "league" ? await leagueLabelFor(game).catch(() => null) : null;
-  if (label) return { caption: `League · ${battleTag(game, label)}`, card: `LEAGUE ${battleTag(game, label).toUpperCase()}` };
+  if (game.mode === "league") {
+    const label = game.joined_at ? await leagueLabelFor(game).catch(() => null) : null;
+    if (label) return { caption: `League · ${battleTag(game, label)}`, card: `LEAGUE ${battleTag(game, label).toUpperCase()}` };
+    if (!game.joined_at) return { caption: "New league battle", card: "NEW LEAGUE BATTLE" };
+  }
   return { caption: `${modeLabel(game.mode)} #${game.game_id}`, card: `${game.mode === "league" ? "LEAGUE" : "STAKED"} BATTLE #${game.game_id}` };
 }
 
@@ -180,6 +184,10 @@ export async function announceSettled(game) {
 
 export async function announceCancelled(game) {
   if (!coreClashBotConfigured()) return; // don't spend ENS lookups on a message that won't be sent
+  if (game.mode === "league" && !game.joined_at) {
+    await post(`❌ <b>Open league battle</b> by <b>${escapeHtml(await nameOf(game.player1))}</b> cancelled`);
+    return;
+  }
   await post(`❌ <b>${escapeHtml((await battleNames(game)).caption)}</b> cancelled`);
 }
 

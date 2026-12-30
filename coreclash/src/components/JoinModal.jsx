@@ -48,7 +48,7 @@ export function JoinModal({ game, cfg, wallet, onClose, onJoined }) {
   }
 
   return (
-    <Modal title={`Join ${game.leagueLabel ? "league " : ""}clash ${battleName(game)}`} onClose={busy ? () => {} : onClose} wide>
+    <Modal title={game.mode === "league" ? "Join league clash" : `Join clash ${battleName(game)}`} onClose={busy ? () => {} : onClose} wide>
       <div className="join-summary">
         <div>
           Against <Address address={game.player1} you={wallet.address} /> ({isLeague ? "league" : "staked"})
