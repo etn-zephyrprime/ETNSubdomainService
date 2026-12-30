@@ -308,14 +308,18 @@ router.get("/coreclash/games/:id/result.png", async (req, res) => {
 });
 
 // Lifetime CORE / CLUB burned by the game (staked-game fees + the league's weekly 5%), from indexed events,
-// plus what the ORIGINAL game contract burned before the relaunch.
+// plus what the ORIGINAL game contracts burned before the relaunch.
 //
-// The original CoreClashTradingCardGame (0xBB9ec09EAB6D680E2A6c4794C34A9B3C0208fce2) burned CORE by sending
-// it to the zero address in settleGame: 94 burns, 25 Jan – 10 Aug 2026, 294.7 CORE exactly (summed from
-// its CORE transfers to 0x0/0xdead on Blockscout, checked 31 Dec 2026). It's retired and holds no tokens,
-// so the figure is final — a constant, not a live lookup. It never burned CLUB.
+// Both burned CORE by sending it to the zero address in settleGame (summed from their CORE transfers to
+// 0x0/0xdead on Blockscout, checked 31 Dec 2026; neither ever burned CLUB or any other token):
+//   CoreClashGame             0x113129F0865058A840d7ad78A655735A590C7c03 — 1 burn,   15 Jan 2026,          0.1 CORE
+//   CoreClashTradingCardGame  0xBB9ec09EAB6D680E2A6c4794C34A9B3C0208fce2 — 94 burns, 25 Jan – 10 Aug 2026, 294.7 CORE
+// Both are retired and hold no tokens, so the 294.8 total is final — a constant, not a live lookup.
 const LEGACY_BURNED = {
-  "0x309b916b3a90cb3e071697ea9680e9217a30066f": { amount: 294_700000000000000000n, contract: "0xbb9ec09eab6d680e2a6c4794c34a9b3c0208fce2" },
+  "0x309b916b3a90cb3e071697ea9680e9217a30066f": {
+    amount: 100000000000000000n + 294_700000000000000000n, // 0.1 + 294.7 = 294.8 CORE
+    contracts: ["0x113129f0865058a840d7ad78a655735a590c7c03", "0xbb9ec09eab6d680e2a6c4794c34a9b3c0208fce2"],
+  },
 };
 let burnsCache = null;
 router.get("/coreclash/burns", async (req, res) => {
