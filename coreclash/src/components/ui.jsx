@@ -1,9 +1,13 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useName, useNftMeta } from "../lib/hooks.js";
 import { shortAddr, fmtAmount, isRare, trait } from "../lib/format.js";
 import { EXPLORER_BASE_URL, TOKEN_LOGOS } from "../lib/config.js";
 
 export function Modal({ title, onClose, children, wide = false }) {
+  // Close on a click on the dim backdrop only: the press must START and END on the backdrop itself.
+  // A press that starts inside the dialog (e.g. selecting text, dragging the dialog's scrollbar) and
+  // ends outside it doesn't close it.
+  const pressedBackdrop = useRef(false);
   useEffect(() => {
     const onKey = (e) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -14,7 +18,14 @@ export function Modal({ title, onClose, children, wide = false }) {
     };
   }, [onClose]);
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => { pressedBackdrop.current = e.target === e.currentTarget; }}
+      onClick={(e) => {
+        if (pressedBackdrop.current && e.target === e.currentTarget) onClose();
+        pressedBackdrop.current = false;
+      }}
+    >
       <div className={`modal ${wide ? "modal-wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-head">
           <h2>{title}</h2>
