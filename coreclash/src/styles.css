@@ -74,7 +74,7 @@ select { font-family: var(--mono); font-size: 12px; }
 
 .hero { text-align: center; margin-bottom: 26px; }
 .hero-title { position: relative; display: inline-flex; align-items: center; gap: 14px; }
-.hero-title img { width: 58px; height: 58px; filter: drop-shadow(0 0 10px var(--green-glow)); }
+.hero-title img { height: 58px; width: auto; aspect-ratio: 3 / 2; filter: drop-shadow(0 0 10px var(--green-glow)); }
 .hero-title h1 {
   margin: 0; font-family: Orbitron, -apple-system, sans-serif; font-weight: 700; font-size: 46px; letter-spacing: 1.5px; color: #fff;
   text-shadow: 0 0 4px #fff, 0 0 10px var(--green), 0 0 26px var(--green-glow), 0 0 48px var(--green-glow);
@@ -83,7 +83,7 @@ select { font-family: var(--mono); font-size: 12px; }
 .hero p b { color: #fff; }
 .tok { display: inline-flex; align-items: center; gap: 4px; color: #fff; font-weight: 700; }
 .tok img { width: 16px; height: 16px; }
-@media (max-width: 720px) { .hero-title h1 { font-size: 32px; } .hero-title img { width: 40px; height: 40px; } }
+@media (max-width: 720px) { .hero-title h1 { font-size: 32px; } .hero-title img { height: 40px; width: auto; } }
 
 .main-nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; max-width: 640px; margin: 0 auto 24px; }
 .nav-btn {
@@ -307,3 +307,5 @@ select { font-family: var(--mono); font-size: 12px; }
 .history-row .prize { font-family: var(--mono); font-size: 12px; color: var(--muted-light, #9a9a9a); text-align: right; }
 .history-row.place-1 .prize { color: var(--gold); }
 .team-picker .refreshing { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+/* the Core Clash logo is 3:2 — when it stands in for a missing NFT image, show it whole, not cropped */
+img.logo-fallback { object-fit: contain !important; padding: 8%; background: #0f0f0f; }

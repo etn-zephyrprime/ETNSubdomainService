@@ -179,16 +179,16 @@ function drawBackdrop(ctx, extraGlow = null) {
 /** Logo + glowing title + subtitle on the left, CORE CLASH + site on the right. */
 async function drawHeader(ctx, title, subtitle) {
   const logo = await coreClashLogo();
-  if (logo) ctx.drawImage(logo, 36, 22, 76, 76);
+  if (logo) ctx.drawImage(logo, 30, 22, 114, 76); // the logo is 3:2 — keep its shape
   ctx.fillStyle = "#ffffff";
   ctx.font = `bold 34px "CC Orbitron"`;
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
-  glowText(ctx, title, 128, 50, "rgba(24,187,26,0.9)", [4, 14]);
+  glowText(ctx, title, 158, 50, "rgba(24,187,26,0.9)", [4, 14]);
   if (subtitle) {
     ctx.font = `bold 22px "CC Exo"`;
     ctx.fillStyle = "#9a9a9a";
-    ctx.fillText(fitText(ctx, subtitle, 760), 130, 86);
+    ctx.fillText(fitText(ctx, subtitle, 740), 160, 86);
   }
   ctx.textAlign = "right";
   ctx.font = `bold 16px "CC Orbitron"`;
