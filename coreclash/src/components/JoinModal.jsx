@@ -5,6 +5,7 @@ import { TeamPicker } from "./TeamPicker.jsx";
 import { api } from "../lib/api.js";
 import { joinStakedGame, joinLeagueGame, friendlyError } from "../lib/contract.js";
 import { quickTeamCheck, fmtAmount } from "../lib/format.js";
+import { battleName } from "../lib/battleName.js";
 import { TOKEN_LOGOS } from "../lib/config.js";
 
 export function JoinModal({ game, cfg, wallet, onClose, onJoined }) {
@@ -47,7 +48,7 @@ export function JoinModal({ game, cfg, wallet, onClose, onJoined }) {
   }
 
   return (
-    <Modal title={`Join clash #${game.id}`} onClose={busy ? () => {} : onClose} wide>
+    <Modal title={`Join ${game.leagueLabel ? "league " : ""}clash ${battleName(game)}`} onClose={busy ? () => {} : onClose} wide>
       <div className="join-summary">
         <div>
           Against <Address address={game.player1} you={wallet.address} /> ({isLeague ? "league" : "staked"})

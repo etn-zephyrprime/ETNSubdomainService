@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ethers } from "ethers";
 import { TeamPicker } from "./TeamPicker.jsx";
 import { api, getAuth, saveSecret } from "../lib/api.js";
@@ -6,6 +6,7 @@ import { createStakedGame, createLeagueGame, friendlyError } from "../lib/contra
 import { quickTeamCheck, fmtAmount, fmtUsd18 } from "../lib/format.js";
 import { TOKEN_LOGOS } from "../lib/config.js";
 import { Spinner } from "./ui.jsx";
+import { battleName } from "../lib/battleName.js";
 
 export function CreateClash({ cfg, wallet, onCreated }) {
   const [mode, setMode] = useState("league");
@@ -19,6 +20,23 @@ export function CreateClash({ cfg, wallet, onCreated }) {
   const [status, setStatus] = useState(null);
   const [error, setError] = useState(null);
   const [done, setDone] = useState(null);
+  const [doneGame, setDoneGame] = useState(null);
+  // The friendly "Wk1 Battle 2" name is given once the backend has indexed the new game: ask a few times.
+  useEffect(() => {
+    setDoneGame(null);
+    if (done == null) return undefined;
+    let alive = true;
+    let tries = 0;
+    const tick = () =>
+      api
+        .game(done)
+        .then((g) => alive && setDoneGame(g))
+        .catch(() => alive && ++tries < 10 && setTimeout(tick, 3000));
+    tick();
+    return () => {
+      alive = false;
+    };
+  }, [done]);
   const busy = !!status;
 
   const stakeRaw = useMemo(() => {
@@ -122,7 +140,7 @@ export function CreateClash({ cfg, wallet, onCreated }) {
         {error && <div className="error">{error}</div>}
         {done != null && (
           <div className="success">
-            ✅ Clash #{done} created! Your team stays hidden until someone joins — then the battle is revealed and settled automatically.
+            ✅ {doneGame?.leagueLabel ? `League clash ${battleName(doneGame)}` : `Clash #${done}`} created! Your team stays hidden until someone joins — then the battle is revealed and settled automatically.
           </div>
         )}
       </div>

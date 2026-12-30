@@ -17,6 +17,7 @@ import { validateTeam } from "../services/coreClash/battle.js";
 import { loadTeam, listOwnedNfts, ipfsToHttp, getMetadataFor } from "../services/coreClash/metadata.js";
 import { computeStandings, weekOf, weekStart } from "../services/coreClash/standings.js";
 import { getNftThumbnail } from "../services/coreClash/nftImages.js";
+import { leagueLabelsFor, leagueWeekNumber } from "../services/coreClash/battleLabels.js";
 import * as db from "../db/coreClash.js";
 import { createPrimaryNameResolver } from "./primaryNameResolver.js";
 
@@ -36,10 +37,12 @@ function parseJson(v) {
 }
 
 /** Public shape of a game row. */
-export function publicGame(row) {
+export function publicGame(row, labels = null) {
   const team1 = row.team1_revealed ? parseJson(row.team1) : null;
   return {
     id: Number(row.game_id),
+    // League battles' friendly name: { week: 1, battle: 2 } = "Wk1 Battle 2" (null for staked battles)
+    leagueLabel: labels?.get(String(row.game_id)) || null,
     mode: row.mode,
     status: row.status,
     player1: row.player1,
@@ -62,6 +65,7 @@ export function publicGame(row) {
     pot: row.pot != null ? String(row.pot) : null,
     fee: row.fee != null ? String(row.fee) : null,
     leagueWeek: row.league_week != null ? Number(row.league_week) : null,
+    leagueWeekNumber: row.league_week != null ? leagueWeekNumber(row.league_week) : null, // the week its result counted in, as players number it
     leagueWinCounted: row.league_win_counted,
     battle: row.team1_revealed && row.battle ? parseJson(row.battle) : null,
     // Public on purpose: anyone may submit it (CoreClashGameV2.settle), so the frontend can offer a manual
@@ -237,7 +241,8 @@ router.get("/coreclash/games", async (req, res) => {
     const { status, mode, player, limit, offset } = req.query;
     if (player && !ethers.isAddress(String(player))) return res.status(400).json({ error: "player must be an address" });
     const rows = await db.listGames({ status, mode, player, limit, offset });
-    res.json({ games: rows.map(publicGame) });
+    const labels = await leagueLabelsFor(rows).catch(() => null);
+    res.json({ games: rows.map((r) => publicGame(r, labels)) });
   } catch (err) {
     res.status(500).json({ error: "Couldn't load games" });
   }
@@ -248,7 +253,7 @@ router.get("/coreclash/games/:id", async (req, res) => {
   if (!Number.isInteger(id) || id < 0) return res.status(400).json({ error: "Invalid game id" });
   const row = await db.getGame(id).catch(() => null);
   if (!row) return res.status(404).json({ error: "Game not found (it may still be indexing)" });
-  res.json(publicGame(row));
+  res.json(publicGame(row, await leagueLabelsFor([row]).catch(() => null)));
 });
 
 router.get("/coreclash/players/:address/nfts", async (req, res) => {
@@ -304,6 +309,7 @@ router.get("/coreclash/league", async (req, res) => {
     }
     res.json({
       week,
+      weekNumber: leagueWeekNumber(week), // "Week 1" = the week V2 launched
       chainNow: nowS, // the contract's clock: the countdown runs against this, not the visitor's device clock
       startsAt: new Date(weekStart(week) * 1000).toISOString(),
       endsAt: new Date(weekStart(week + 1) * 1000).toISOString(),
@@ -331,6 +337,7 @@ router.get("/coreclash/league/history", async (req, res) => {
         const pots = parseJson(r.pots) || [];
         return {
           week,
+          weekNumber: leagueWeekNumber(week),
           startsAt: new Date(weekStart(week) * 1000).toISOString(),
           endsAt: new Date(weekStart(week + 1) * 1000).toISOString(),
           finalizedAt: r.finalized_at,

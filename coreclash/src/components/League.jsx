@@ -39,7 +39,10 @@ export function League({ cfg, wallet }) {
             <button type="button" className="btn-secondary" onClick={() => setWeek(data.week - 1)} disabled={data.week <= 0}>
               ←
             </button>
-            <span>{current ? "This week" : `Week of ${new Date(data.startsAt).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}`}</span>
+            <span>
+              {data.weekNumber != null && data.weekNumber >= 1 ? `Week ${data.weekNumber}` : "Week"}
+              {current ? " · this week" : ` · ${new Date(data.startsAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })}`}
+            </span>
             <button type="button" className="btn-secondary" onClick={() => setWeek(liveWeek == null || week + 1 >= liveWeek ? null : week + 1)} disabled={current}>
               →
             </button>
@@ -205,7 +208,10 @@ function PastWinners({ cfg, wallet, onOpenWeek }) {
         {weeks.slice(0, shown).map((w) => (
           <div key={w.week} className="history-week">
             <button type="button" className="history-head" onClick={() => onOpenWeek(w.week)} title="Open this week's full table">
-              <span>Week of {range(w)}</span>
+              <span>
+                {w.weekNumber != null && w.weekNumber >= 1 ? `Week ${w.weekNumber} · ` : "Week of "}
+                {range(w)}
+              </span>
               <span className="muted small">full table →</span>
             </button>
             {w.top.map((a, i) => (
