@@ -306,3 +306,4 @@ select { font-family: var(--mono); font-size: 12px; }
 .history-row { display: grid; grid-template-columns: 24px 1fr auto; align-items: center; gap: 8px; font-size: 13.5px; }
 .history-row .prize { font-family: var(--mono); font-size: 12px; color: var(--muted-light, #9a9a9a); text-align: right; }
 .history-row.place-1 .prize { color: var(--gold); }
+.team-picker .refreshing { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }

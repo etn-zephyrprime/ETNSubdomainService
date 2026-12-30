@@ -3,6 +3,7 @@ import { api } from "../lib/api.js";
 import { NftCard, Spinner, Stats } from "./ui.jsx";
 import { quickTeamCheck, factionOf, isRare, trait } from "../lib/format.js";
 import { COLLECTION_BANNERS } from "../lib/config.js";
+import { readCachedNfts, writeCachedNfts } from "../lib/nftCache.js";
 
 const SORTS = {
   rarity: (a, b) => Number(isRare(b.background)) - Number(isRare(a.background)) || power(b) - power(a),
@@ -24,16 +25,25 @@ export function TeamPicker({ address, collections, value, onChange, busyNfts = n
   const [sort, setSort] = useState("rarity");
   const [activeSlot, setActiveSlot] = useState(0);
   const [reload, setReload] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     if (!address) return;
     let alive = true;
-    setNfts(null);
+    // Show the list this browser saw last time straight away, then swap in the fresh one.
+    const cached = readCachedNfts(address);
+    setNfts(cached);
     setError(null);
+    setRefreshing(true);
     api
       .nfts(address)
-      .then(({ nfts }) => alive && setNfts(nfts))
-      .catch((e) => alive && setError(e.message));
+      .then(({ nfts }) => {
+        if (!alive) return;
+        setNfts(nfts);
+        writeCachedNfts(address, nfts);
+      })
+      .catch((e) => alive && !cached && setError(e.message))
+      .finally(() => alive && setRefreshing(false));
     return () => {
       alive = false;
     };
@@ -148,6 +158,11 @@ export function TeamPicker({ address, collections, value, onChange, busyNfts = n
       {!nfts && !error && (
         <div className="center">
           <Spinner /> Loading your NFTs…
+        </div>
+      )}
+      {nfts && refreshing && (
+        <div className="muted small refreshing">
+          <Spinner /> Checking for new NFTs…
         </div>
       )}
       {nfts && playable.length === 0 && (

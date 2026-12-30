@@ -287,3 +287,19 @@ test("league standings / final cards: render PNGs", async () => {
   const b = await renderFinalCard({ title: "LEAGUE WEEK FINAL", places: [{ name: "a.etn", prize: "6 CORE" }, { name: null, prize: "" }, { name: null, prize: "" }], potLines: ["10 CORE"] });
   for (const png of [a, b]) assert.equal(png.subarray(1, 4).toString(), "PNG");
 });
+
+test("NFT thumbnails: shrinks to 256px JPEG, never upscales", async () => {
+  const { createCanvas } = await import("canvas");
+  const { makeThumbnail, THUMB_WIDTH } = await import("../services/coreClash/nftImages.js");
+  const { loadImage } = await import("canvas");
+  const big = createCanvas(1000, 1250);
+  big.getContext("2d").fillRect(0, 0, 1000, 1250);
+  const thumb = await makeThumbnail(big.toBuffer("image/png"));
+  assert.equal(thumb[0], 0xff); // JPEG magic
+  assert.equal(thumb[1], 0xd8);
+  const img = await loadImage(thumb);
+  assert.equal(img.width, THUMB_WIDTH);
+  assert.equal(img.height, 320); // aspect kept
+  const small = await loadImage(await makeThumbnail(createCanvas(100, 100).toBuffer("image/png")));
+  assert.equal(small.width, 100);
+});
