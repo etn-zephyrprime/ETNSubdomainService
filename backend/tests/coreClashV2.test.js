@@ -270,3 +270,13 @@ test("battle card: round score from the stored battle", () => {
   assert.equal(roundScore({ roundResults: [] }), null); // rule-break forfeit: no rounds
   assert.equal(roundScore(null), null);
 });
+
+test("created / joined cards: render PNGs (no NFT images involved)", async () => {
+  const { renderCreatedCard, renderJoinedCard } = await import("../services/coreClash/battleCard.js");
+  const a = await renderCreatedCard({ title: "LEAGUE BATTLE #2", subtitle: "Weekly league", player: "a.etn", stakes: { label: "ENTRY", text: "17.9 CORE" } });
+  const b = await renderJoinedCard({ title: "LEAGUE BATTLE #2", left: "a.etn", right: "b.etn", leftStake: { text: "17.9 CORE" }, rightStake: { text: "4.55 CLUB" } });
+  for (const png of [a, b]) {
+    assert.equal(png.subarray(1, 4).toString(), "PNG");
+    assert.equal(png.readUInt32BE(16), CARD_W);
+  }
+});

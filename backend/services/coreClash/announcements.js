@@ -9,7 +9,7 @@
 // would be noise, so they're gone. A player 1 who never revealed shows up as a forfeit result instead.
 import { ethers } from "ethers";
 import { sendCoreClashMessage, sendCoreClashPhoto, escapeHtml, coreClashBotConfigured } from "../../utils/coreClashTelegram.js";
-import { renderBattleCard, roundScore } from "./battleCard.js";
+import { renderBattleCard, renderCreatedCard, renderJoinedCard, roundScore } from "./battleCard.js";
 import { getMetadataFor } from "./metadata.js";
 import { createPrimaryNameResolver } from "../../utils/primaryNameResolver.js";
 import { getProvider } from "./chain.js";
@@ -46,22 +46,66 @@ async function post(text) {
   }
 }
 
+/** Posts `caption` with a rendered picture; falls back to the caption as plain text if the picture or
+ *  the photo upload fails. The picture lives only in memory — rendered, uploaded, dropped. */
+async function postWithImage(caption, render, filename) {
+  try {
+    const png = await render();
+    await sendCoreClashPhoto(png, caption, { threadId: GAME_THREAD_ID, filename });
+  } catch (err) {
+    console.warn(`⚠️  [CoreClash V2] ${filename} failed (${err.message}) — posting text instead`);
+    await post(caption);
+  }
+}
+
+const cardTitle = (game) => `${game.mode === "league" ? "LEAGUE" : "STAKED"} BATTLE #${game.game_id}`;
+
+// Created / joined pictures never show NFT artwork: player 1's team is hidden until the reveal, and the
+// cards stay character-free by design (the result card is the one that shows the teams).
 export async function announceCreated(game) {
   if (!coreClashBotConfigured()) return; // don't spend ENS lookups on a message that won't be sent
-  await post(
+  const player = await nameOf(game.player1);
+  const stake = amount(game.token1, game.amount1);
+  const league = game.mode === "league";
+  const caption =
     `🎮 <b>${modeLabel(game.mode)} #${escapeHtml(game.game_id)}</b> created\n` +
-      `By: <b>${escapeHtml(await nameOf(game.player1))}</b>\n` +
-      `${game.mode === "league" ? "Entry" : "Stake"}: <b>${escapeHtml(amount(game.token1, game.amount1))}</b>\n` +
-      `<a href="${GAME_URL}">Join the battle</a>`
+    `By: <b>${escapeHtml(player)}</b>\n` +
+    `${league ? "Entry" : "Stake"}: <b>${escapeHtml(stake)}</b>\n` +
+    `<a href="${GAME_URL}">Join the battle</a>`;
+  await postWithImage(
+    caption,
+    () =>
+      renderCreatedCard({
+        title: cardTitle(game),
+        subtitle: league ? "Weekly league — top 3 share the pot" : "Open challenge — winner takes the pot",
+        player,
+        stakes: { label: league ? "ENTRY" : "STAKE", text: stake },
+      }),
+    `core-clash-${game.game_id}-created.png`
   );
 }
 
 export async function announceJoined(game) {
   if (!coreClashBotConfigured()) return; // don't spend ENS lookups on a message that won't be sent
-  await post(
+  const [p1, p2] = await Promise.all([nameOf(game.player1), nameOf(game.player2)]);
+  const league = game.mode === "league";
+  const label = league ? "ENTRY" : "STAKE";
+  const caption =
     `⚔️ <b>${modeLabel(game.mode)} #${escapeHtml(game.game_id)}</b> joined\n` +
-      `<b>${escapeHtml(await nameOf(game.player1))}</b> vs <b>${escapeHtml(await nameOf(game.player2))}</b>\n` +
-      `Result coming up…`
+    `<b>${escapeHtml(p1)}</b> vs <b>${escapeHtml(p2)}</b>\n` +
+    `Result coming up…`;
+  await postWithImage(
+    caption,
+    () =>
+      renderJoinedCard({
+        title: cardTitle(game),
+        subtitle: "Battle joined — result coming up",
+        left: p1,
+        right: p2,
+        leftStake: { label, text: amount(game.token1, game.amount1) },
+        rightStake: { label, text: amount(game.token2 || game.token1, game.amount2 || game.amount1) },
+      }),
+    `core-clash-${game.game_id}-joined.png`
   );
 }
 
@@ -103,13 +147,13 @@ export async function announceSettled(game) {
 
   // The battle picture: rendered in memory, uploaded, then dropped — nothing is stored. Any failure
   // (render, IPFS, Telegram photo upload) falls back to the plain text message so the result is never lost.
-  try {
+  await postWithImage(caption, async () => {
     const side = (addr) => (addr?.toLowerCase() === game.player1?.toLowerCase() ? "left" : "right");
     const winnerSide = game.outcome === "tie" ? "tie" : side(game.winner);
     const battle = typeof game.battle === "string" ? JSON.parse(game.battle) : game.battle;
     const [leftNfts, rightNfts] = await Promise.all([teamForCard(parseTeam(game.team1)), teamForCard(parseTeam(game.team2))]);
     const leagueLine = game.league_win_counted === false ? "Win not counted (3 vs this opponent)" : "+1 league win";
-    const png = await renderBattleCard({
+    return renderBattleCard({
       title: `${game.mode === "league" ? "LEAGUE" : "STAKED"} BATTLE #${game.game_id}`,
       subtitle:
         game.mode === "league"
@@ -121,11 +165,7 @@ export async function announceSettled(game) {
       score: roundScore(battle),
       forfeit: game.outcome === "forfeit" ? (winnerSide === "left" ? "right" : "left") : null,
     });
-    await sendCoreClashPhoto(png, caption, { threadId: GAME_THREAD_ID, filename: `core-clash-${game.game_id}.png` });
-  } catch (err) {
-    console.warn(`⚠️  [CoreClash V2] battle image for #${game.game_id} failed (${err.message}) — posting text instead`);
-    await post(caption);
-  }
+  }, `core-clash-${game.game_id}.png`);
 }
 
 export async function announceCancelled(game) {
