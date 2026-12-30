@@ -9,6 +9,7 @@ import { GamesBoard } from "./components/GamesBoard.jsx";
 import { League } from "./components/League.jsx";
 import { HowToPlay } from "./components/HowToPlay.jsx";
 import { Modal, Spinner } from "./components/ui.jsx";
+import { LoadingScreen } from "./components/LoadingScreen.jsx";
 
 const VIEWS = [
   ["play", "Play"],
@@ -21,19 +22,38 @@ function useConfig() {
   const [error, setError] = useState(null);
   useEffect(() => {
     let alive = true;
+    let loaded = false;
+    let timer = null;
     const load = () =>
       api
         .config()
-        .then((c) => alive && (setCfg({ ...c, tokenList: Object.values(c.tokens) }), setError(null)))
-        .catch((e) => alive && setError(e.message));
+        .then((c) => {
+          if (!alive) return;
+          loaded = true;
+          setCfg({ ...c, tokenList: Object.values(c.tokens) });
+          setError(null);
+        })
+        .catch((e) => alive && setError(e.message))
+        // until the first config arrives (loading screen up), retry quickly; after that, refresh every minute
+        .finally(() => alive && (timer = setTimeout(load, loaded ? 60_000 : 5_000)));
     load();
-    const t = setInterval(load, 60_000);
     return () => {
       alive = false;
-      clearInterval(t);
+      clearTimeout(timer);
     };
   }, []);
   return [cfg, error];
+}
+
+/** true once the first load has taken longer than `ms` (so the loader can say the server is waking up). */
+function useSlow(done, ms = 4000) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (done) return undefined;
+    const t = setTimeout(() => setSlow(true), ms);
+    return () => clearTimeout(t);
+  }, [done, ms]);
+  return slow;
 }
 
 function WalletButton({ wallet }) {
@@ -62,6 +82,7 @@ function WalletButton({ wallet }) {
 export default function App() {
   const wallet = useWallet();
   const [cfg, cfgError] = useConfig();
+  const slow = useSlow(!!cfg);
   const [view, setView] = useState(() => (location.hash === "#league" ? "league" : "play"));
   const [showHow, setShowHow] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -75,6 +96,7 @@ export default function App() {
 
   return (
     <>
+    <LoadingScreen ready={!!cfg} slow={slow || !!cfgError} />
     {/* Argus's "Glass & Gradient" backdrop: two blurred glow pools in the top corners */}
     <div className="orbs" aria-hidden="true">
       <div className="o1" />
