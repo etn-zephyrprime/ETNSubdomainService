@@ -157,6 +157,25 @@ export async function sendCoreClashMessage(text, { footer = true, threadId = nul
   });
 }
 
+/** Sends a PNG (Buffer) with an HTML caption via the Core Clash bot, into `threadId` (the game topic).
+ *  Captions are limited to 1,024 visible characters. */
+export async function sendCoreClashPhoto(png, caption, { footer = true, threadId = null, filename = "battle.png" } = {}) {
+  if (!coreClashBotConfigured()) {
+    console.warn("ℹ️  [CoreClash] Core Clash bot not configured — skipping photo:", caption.slice(0, 80));
+    return null;
+  }
+  const form = new FormData();
+  form.append("chat_id", String(COREBOT_TELEGRAM_CHAT_ID));
+  form.append("caption", footer ? caption + buildFooter() : caption);
+  form.append("parse_mode", "HTML");
+  if (threadId != null) form.append("message_thread_id", String(threadId));
+  form.append("photo", new Blob([png], { type: "image/png" }), filename);
+  const res = await fetch(`https://api.telegram.org/bot${COREBOT_TELEGRAM_BOT_TOKEN}/sendPhoto`, { method: "POST", body: form });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) throw new Error(data?.description || `Telegram sendPhoto failed with status ${res.status}`);
+  return data.result;
+}
+
 // ---- shared formatting helpers (same as CoreClashGame's telegramBot.js) ----
 
 export function escapeHtml(str = "") {

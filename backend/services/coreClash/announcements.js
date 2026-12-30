@@ -8,7 +8,9 @@
 // The old game also posted reveal-progress and reveal-deadline messages; with automatic reveals those
 // would be noise, so they're gone. A player 1 who never revealed shows up as a forfeit result instead.
 import { ethers } from "ethers";
-import { sendCoreClashMessage, escapeHtml, coreClashBotConfigured } from "../../utils/coreClashTelegram.js";
+import { sendCoreClashMessage, sendCoreClashPhoto, escapeHtml, coreClashBotConfigured } from "../../utils/coreClashTelegram.js";
+import { renderBattleCard, roundScore } from "./battleCard.js";
+import { getMetadataFor } from "./metadata.js";
 import { createPrimaryNameResolver } from "../../utils/primaryNameResolver.js";
 import { getProvider } from "./chain.js";
 import { GAME_THREAD_ID, TOKEN_BY_ADDRESS } from "./config.js";
@@ -63,6 +65,22 @@ export async function announceJoined(game) {
   );
 }
 
+/** [{ name, image, tokenId }] x3 for the battle card, or null if that team isn't known (never revealed). */
+async function teamForCard(team) {
+  if (!team?.contracts?.length) return null;
+  const pairs = team.contracts.map((c, i) => ({ collection: c, tokenId: team.ids[i] }));
+  const meta = await getMetadataFor(pairs).catch(() => new Map());
+  return pairs.map((p) => {
+    const m = meta.get(`${String(p.collection).toLowerCase()}:${String(p.tokenId)}`)?.metadata || null;
+    return { name: m?.name || `#${p.tokenId}`, image: m?.image || null, tokenId: String(p.tokenId) };
+  });
+}
+
+function parseTeam(t) {
+  if (!t) return null;
+  return typeof t === "string" ? JSON.parse(t) : t;
+}
+
 export async function announceSettled(game) {
   if (!coreClashBotConfigured()) return; // don't spend ENS lookups on a message that won't be sent
   const id = escapeHtml(game.game_id);
@@ -70,16 +88,44 @@ export async function announceSettled(game) {
     await post(`↩️ <b>${modeLabel(game.mode)} #${id}</b> refunded to both players`);
     return;
   }
+  const [p1Name, p2Name] = await Promise.all([nameOf(game.player1), nameOf(game.player2)]);
+  const prizeAmount = game.mode === "staked" && game.pot ? amount(game.token1, BigInt(String(game.pot)) - BigInt(String(game.fee || 0))) : null;
+  let caption;
   if (game.outcome === "tie") {
-    await post(`🤝 <b>${modeLabel(game.mode)} #${id}</b> — it's a tie!`);
-    return;
+    caption = `🤝 <b>${modeLabel(game.mode)} #${id}</b> — it's a tie!\n<b>${escapeHtml(p1Name)}</b> vs <b>${escapeHtml(p2Name)}</b>`;
+  } else {
+    const winner = escapeHtml(game.winner?.toLowerCase() === game.player1?.toLowerCase() ? p1Name : p2Name);
+    const forfeit = game.outcome === "forfeit" ? " (opponent forfeited)" : "";
+    const prize = prizeAmount ? `\nPrize: <b>${escapeHtml(prizeAmount)}</b>` : "";
+    const league = game.mode === "league" ? (game.league_win_counted === false ? "\n(win not counted: already 3 wins vs this opponent this week)" : "\n+1 league win") : "";
+    caption = `🏆 <b>${modeLabel(game.mode)} #${id}</b>\nWinner: <b>${winner}</b>${forfeit}${prize}${league}`;
   }
-  const winner = escapeHtml(await nameOf(game.winner));
-  const forfeit = game.outcome === "forfeit" ? " (opponent forfeited)" : "";
-  const prize =
-    game.mode === "staked" && game.pot ? `\nPrize: <b>${escapeHtml(amount(game.token1, BigInt(String(game.pot)) - BigInt(String(game.fee || 0))))}</b>` : "";
-  const league = game.mode === "league" ? (game.league_win_counted === false ? "\n(win not counted: already 3 wins vs this opponent this week)" : "\n+1 league win") : "";
-  await post(`🏆 <b>${modeLabel(game.mode)} #${id}</b>\nWinner: <b>${winner}</b>${forfeit}${prize}${league}`);
+
+  // The battle picture: rendered in memory, uploaded, then dropped — nothing is stored. Any failure
+  // (render, IPFS, Telegram photo upload) falls back to the plain text message so the result is never lost.
+  try {
+    const side = (addr) => (addr?.toLowerCase() === game.player1?.toLowerCase() ? "left" : "right");
+    const winnerSide = game.outcome === "tie" ? "tie" : side(game.winner);
+    const battle = typeof game.battle === "string" ? JSON.parse(game.battle) : game.battle;
+    const [leftNfts, rightNfts] = await Promise.all([teamForCard(parseTeam(game.team1)), teamForCard(parseTeam(game.team2))]);
+    const leagueLine = game.league_win_counted === false ? "Win not counted (3 vs this opponent)" : "+1 league win";
+    const png = await renderBattleCard({
+      title: `${game.mode === "league" ? "LEAGUE" : "STAKED"} BATTLE #${game.game_id}`,
+      subtitle:
+        game.mode === "league"
+          ? game.outcome === "tie" ? "Draw — both entries go to the weekly pot" : leagueLine
+          : prizeAmount ? (game.outcome === "tie" ? `Draw — ${prizeAmount} split between both players` : `Prize: ${prizeAmount}`) : null,
+      left: { name: p1Name, nfts: leftNfts },
+      right: { name: p2Name, nfts: rightNfts },
+      winner: winnerSide,
+      score: roundScore(battle),
+      forfeit: game.outcome === "forfeit" ? (winnerSide === "left" ? "right" : "left") : null,
+    });
+    await sendCoreClashPhoto(png, caption, { threadId: GAME_THREAD_ID, filename: `core-clash-${game.game_id}.png` });
+  } catch (err) {
+    console.warn(`⚠️  [CoreClash V2] battle image for #${game.game_id} failed (${err.message}) — posting text instead`);
+    await post(caption);
+  }
 }
 
 export async function announceCancelled(game) {

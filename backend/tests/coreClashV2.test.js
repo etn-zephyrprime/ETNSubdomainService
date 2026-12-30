@@ -252,3 +252,21 @@ test("public game never shows player 1's team before the reveal", () => {
   assert.deepEqual(shown.team1, { contracts: [VKIN], ids: ["1"] });
   assert.equal(shown.battle.winner, "player1");
 });
+
+// ---- battle card (Telegram image) ----
+import { renderBattleCard, roundScore, CARD_W, CARD_H } from "../services/coreClash/battleCard.js";
+
+test("battle card: renders a PNG of the right size even with no NFT images (placeholders)", async () => {
+  const nfts = [{ name: "A" }, { name: "B" }, { name: "C" }];
+  const png = await renderBattleCard({ title: "STAKED BATTLE #1", subtitle: "Prize: 192 CORE", left: { name: "a.etn", nfts }, right: { name: "b.etn", nfts: null }, winner: "left", score: "2 – 1", forfeit: "right" });
+  assert.ok(Buffer.isBuffer(png));
+  assert.equal(png.subarray(1, 4).toString(), "PNG");
+  assert.equal(png.readUInt32BE(16), CARD_W);
+  assert.equal(png.readUInt32BE(20), CARD_H);
+});
+
+test("battle card: round score from the stored battle", () => {
+  assert.equal(roundScore({ roundResults: [{ winner: "player1" }, { winner: "player2" }, { winner: "player1" }] }), "2 – 1");
+  assert.equal(roundScore({ roundResults: [] }), null); // rule-break forfeit: no rounds
+  assert.equal(roundScore(null), null);
+});
