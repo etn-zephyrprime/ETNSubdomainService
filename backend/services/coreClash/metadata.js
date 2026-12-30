@@ -26,6 +26,12 @@ export function ipfsToHttp(uri, gateway = IPFS_GATEWAYS[0]) {
   return s;
 }
 
+/** Every gateway URL to try for an ipfs:// URI (or just the URI itself for plain http). */
+export function httpCandidates(uri) {
+  if (!uri) return [];
+  return String(uri).startsWith("ipfs://") ? IPFS_GATEWAYS.map((g) => ipfsToHttp(uri, g)) : [String(uri)];
+}
+
 async function fetchJsonFromIpfs(uri) {
   let lastErr = null;
   const candidates = String(uri).startsWith("ipfs://") ? IPFS_GATEWAYS.map((g) => ipfsToHttp(uri, g)) : [uri];
