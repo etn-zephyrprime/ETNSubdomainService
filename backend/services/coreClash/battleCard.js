@@ -170,7 +170,7 @@ function drawBackdrop(ctx, extraGlow = null) {
   bg.addColorStop(0.5, "#070d0a");
   bg.addColorStop(1, "#050908");
   ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  ctx.fillRect(0, 0, CARD_W, ctx.canvas.height); // the result card grows when it shows round stats
   glow(ctx, 160, 140, 420, "rgba(24,187,26,0.22)");
   glow(ctx, CARD_W - 160, 140, 400, "rgba(0,198,255,0.16)");
   if (extraGlow) glow(ctx, extraGlow.x, extraGlow.y ?? 360, 340, extraGlow.color);
@@ -212,8 +212,9 @@ async function drawHeader(ctx, title, subtitle) {
  * @param {"left"|"right"|null} p.forfeit  side that forfeited (its team may be hidden)
  * @returns {Promise<Buffer>} PNG
  */
-export async function renderBattleCard({ title, subtitle, left, right, winner, score = null, forfeit = null }) {
-  const canvas = createCanvas(CARD_W, CARD_H);
+export async function renderBattleCard({ title, subtitle, left, right, winner, score = null, forfeit = null, rounds = null, bonus = null }) {
+  const showRounds = Array.isArray(rounds) && rounds.length > 0;
+  const canvas = createCanvas(CARD_W, showRounds ? CARD_H + ROUNDS_H : CARD_H);
   const ctx = canvas.getContext("2d");
   const winX = winner === "left" ? 290 : winner === "right" ? CARD_W - 290 : null;
   drawBackdrop(ctx, winX ? { x: winX, color: "rgba(232,191,76,0.14)" } : null);
@@ -285,7 +286,116 @@ export async function renderBattleCard({ title, subtitle, left, right, winner, s
     ctx.fillText("ROUNDS", cx, cy + 112);
   }
 
+  if (showRounds) drawRounds(ctx, CARD_H, rounds, bonus);
   return canvas.toBuffer("image/png");
+}
+
+// ---------------------------------------------------------------- round-by-round stats (result card)
+
+const ROUND_ROW_H = 96, ROUND_GAP = 12;
+export const ROUNDS_H = 64 + 3 * ROUND_ROW_H + 2 * ROUND_GAP + 36;
+const STAT_KEYS = [["ATK", 0], ["DEF", 1], ["VIT", 2], ["AGI", 3], ["CORE", 4]];
+
+/** One side of a round row: NFT name, its five stats, and the CORE it had left (nearest the centre). */
+function drawRoundSide(ctx, x, y, w, side, mirror, { won, dim }) {
+  ctx.save();
+  ctx.fillStyle = won ? "rgba(232,191,76,0.08)" : "rgba(15,15,15,0.82)";
+  roundRect(ctx, x, y, w, ROUND_ROW_H, 6);
+  ctx.fill();
+  ctx.strokeStyle = won ? GOLD : "#2b2f2c";
+  ctx.lineWidth = won ? 2 : 1.5;
+  roundRect(ctx, x, y, w, ROUND_ROW_H, 6);
+  ctx.stroke();
+  ctx.restore();
+
+  const coreW = 128;
+  const coreX = mirror ? x : x + w - coreW; // the CORE-left box sits on the inner edge
+  const statsX = mirror ? x + coreW : x;
+  const statsW = w - coreW;
+
+  // name
+  ctx.textBaseline = "alphabetic";
+  ctx.textAlign = mirror ? "right" : "left";
+  ctx.font = `bold 20px "CC Exo"`;
+  ctx.fillStyle = dim ? "#8a918c" : "#ffffff";
+  const nameX = mirror ? statsX + statsW - 20 : statsX + 20;
+  ctx.fillText(fitText(ctx, side.name || "Unknown", statsW - 40), nameX, y + 30);
+
+  // five stats
+  const cellW = (statsW - 40) / 5;
+  STAT_KEYS.forEach(([label, idx], i) => {
+    const col = i; // same stat order on both sides, so rounds compare column by column
+    const cx = statsX + 20 + col * cellW + cellW / 2;
+    ctx.textAlign = "center";
+    ctx.font = `bold 11px "CC Orbitron"`;
+    ctx.fillStyle = "#6f7a73";
+    ctx.fillText(label, cx, y + 56);
+    ctx.font = `bold 22px "CC Orbitron"`;
+    ctx.fillStyle = label === "CORE" ? GREEN : dim ? "#9aa39d" : "#ffffff";
+    ctx.fillText(String(side.traits?.[idx] ?? "–"), cx, y + 84);
+  });
+
+  // core left after damage
+  ctx.strokeStyle = "#2b2f2c";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  const lineX = mirror ? coreX + coreW : coreX;
+  ctx.moveTo(lineX, y + 14);
+  ctx.lineTo(lineX, y + ROUND_ROW_H - 14);
+  ctx.stroke();
+  ctx.textAlign = "center";
+  ctx.font = `bold 11px "CC Orbitron"`;
+  ctx.fillStyle = "#6f7a73";
+  ctx.fillText("CORE LEFT", coreX + coreW / 2, y + 30);
+  ctx.font = `bold 34px "CC Orbitron"`;
+  ctx.fillStyle = won ? GOLD : dim ? "#9aa39d" : "#ffffff";
+  ctx.fillText(String(side.coreLeft), coreX + coreW / 2, y + 68);
+  ctx.font = `bold 12px "CC Exo"`;
+  ctx.fillStyle = "#6f7a73";
+  ctx.fillText(`took ${side.damage} dmg`, coreX + coreW / 2, y + 86);
+}
+
+/**
+ * rounds: [{ left: { name, traits:[atk,def,vit,agi,core], coreLeft, damage }, right: {…}, winner: "left"|"right"|"tie", tiebreak }]
+ * bonus: { left: "KIN" | null, right: "SCIONS" | null } — faction bonus (+10% Attack, already in the stats)
+ */
+function drawRounds(ctx, top, rounds, bonus) {
+  const x = 40, w = CARD_W - 80, centerW = 160;
+  const sideW = (w - centerW) / 2;
+  ctx.textBaseline = "alphabetic";
+  ctx.textAlign = "left";
+  ctx.font = `bold 15px "CC Orbitron"`;
+  ctx.fillStyle = GREEN;
+  ctx.fillText("ROUND BY ROUND", x, top + 26);
+  ctx.font = `bold 15px "CC Exo"`;
+  ctx.fillStyle = "#9aa39d";
+  ctx.fillText("Damage = their ATK + AGI − your DEF + VIT.  Most CORE left wins the round.", x + 190, top + 26);
+  const bonusText = (b) => (b ? `${b} faction bonus: +10% ATK` : "");
+  ctx.font = `bold 13px "CC Exo"`;
+  ctx.fillStyle = GOLD;
+  if (bonus?.left) ctx.fillText(bonusText(bonus.left), x, top + 50);
+  ctx.textAlign = "right";
+  if (bonus?.right) ctx.fillText(bonusText(bonus.right), x + w, top + 50);
+
+  rounds.slice(0, 3).forEach((r, i) => {
+    const y = top + 64 + i * (ROUND_ROW_H + ROUND_GAP);
+    drawRoundSide(ctx, x, y, sideW, r.left, false, { won: r.winner === "left", dim: r.winner === "right" });
+    drawRoundSide(ctx, x + sideW + centerW, y, sideW, r.right, true, { won: r.winner === "right", dim: r.winner === "left" });
+    const cx = x + sideW + centerW / 2;
+    ctx.textAlign = "center";
+    ctx.font = `bold 13px "CC Orbitron"`;
+    ctx.fillStyle = "#6f7a73";
+    ctx.fillText(`ROUND ${i + 1}`, cx, y + 28);
+    const label = r.winner === "left" ? "P1 WINS" : r.winner === "right" ? "P2 WINS" : "DRAW";
+    ctx.font = `bold 20px "CC Orbitron"`;
+    ctx.fillStyle = r.winner === "tie" ? "#cfd8d2" : GOLD;
+    ctx.fillText(label, cx, y + 60);
+    if (r.tiebreak && r.winner !== "tie") {
+      ctx.font = `bold 12px "CC Exo"`;
+      ctx.fillStyle = "#9aa39d";
+      ctx.fillText("on total stats", cx, y + 82);
+    }
+  });
 }
 
 // ---------------------------------------------------------------- from a game row

@@ -106,6 +106,26 @@ export function getRoundResult(traits1, traits2) {
   return { p1_wins, p2_wins, round_diff: mod1 - mod2 };
 }
 
+/**
+ * The working behind getRoundResult, for showing players why a round went the way it did.
+ * Same formula (and must stay in step with it): attack = Attack + Agility, defence = Defense + Vitality,
+ * damage taken = opponent's attack − your defence (never below 0), core left = CORE − damage (never below 0).
+ * Most core left wins; equal core left → higher total of the four combat stats wins.
+ */
+export function roundBreakdown(traits1, traits2) {
+  const side = (mine, theirs) => {
+    const attack = mine[0] + mine[3];
+    const defence = mine[1] + mine[2];
+    const theirAttack = theirs[0] + theirs[3];
+    const damage = Math.max(0, theirAttack - defence);
+    return { attack, defence, core: mine[4], damage, coreLeft: Math.max(0, mine[4] - damage), total: mine[0] + mine[1] + mine[2] + mine[3] };
+  };
+  const p1 = side(traits1, traits2);
+  const p2 = side(traits2, traits1);
+  const { p1_wins, p2_wins, round_diff } = getRoundResult(traits1, traits2);
+  return { p1, p2, winner: p1_wins ? "player1" : p2_wins ? "player2" : "tie", diff: round_diff, tiebreak: p1.coreLeft === p2.coreLeft };
+}
+
 export function computeWinner(traits1Arr, traits2Arr) {
   let p1 = 0;
   let p2 = 0;
