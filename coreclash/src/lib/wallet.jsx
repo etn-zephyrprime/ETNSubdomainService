@@ -1,11 +1,12 @@
 // Wallet connection via Reown AppKit (WalletConnect + injected wallets), the same setup and Reown project
 // as the Planet Zephyros name service (src/hooks/useReownWallet.jsx in the main app).
-import { useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ethers } from "ethers";
 import { createAppKit, useAppKit, useAppKitAccount, useAppKitNetwork, useAppKitProvider, useDisconnect } from "@reown/appkit/react";
 import { defineChain } from "@reown/appkit/networks";
 import { EthersAdapter } from "@reown/appkit-adapter-ethers";
 import { CHAIN_ID, RPC_URL, EXPLORER_BASE_URL, REOWN_PROJECT_ID } from "./config.js";
+import { walletChainId, switchWalletToElectroneum as switchWallet } from "./walletChain.js";
 
 export const electroneum = defineChain({
   id: CHAIN_ID,
@@ -52,13 +53,40 @@ export function useWallet() {
   const { walletProvider } = useAppKitProvider("eip155");
   const { disconnect } = useDisconnect();
 
-  const wrongNetwork = isConnected && chainId != null && Number(chainId) !== CHAIN_ID;
+  // The wallet's real chain, kept current from its chainChanged event (falls back to AppKit's value
+  // until the wallet answers).
+  const [walletChain, setWalletChain] = useState(null);
+  useEffect(() => {
+    if (!walletProvider || !isConnected) { setWalletChain(null); return undefined; }
+    let live = true;
+    walletChainId(walletProvider).then((id) => live && setWalletChain(id)).catch(() => {});
+    const onChain = (hex) => { try { setWalletChain(Number(BigInt(hex))); } catch { /* ignore */ } };
+    walletProvider.on?.("chainChanged", onChain);
+    return () => { live = false; walletProvider.removeListener?.("chainChanged", onChain); };
+  }, [walletProvider, isConnected]);
+  const currentChain = walletChain ?? (chainId != null ? Number(chainId) : null);
+  const wrongNetwork = isConnected && currentChain != null && currentChain !== CHAIN_ID;
 
+  // Every transaction goes through here, so this is where the wallet's real chain is checked: ask the
+  // wallet (not AppKit), switch it if needed, then confirm it actually moved before handing out a signer.
   const getSigner = useCallback(async () => {
     if (!walletProvider) throw new Error("Connect your wallet first");
-    if (wrongNetwork) await switchNetwork(electroneum);
-    return new ethers.BrowserProvider(walletProvider, "any").getSigner();
-  }, [walletProvider, wrongNetwork, switchNetwork]);
+    if ((await walletChainId(walletProvider)) !== CHAIN_ID) {
+      try {
+        await switchWallet(walletProvider, electroneum);
+      } catch (e) {
+        if (e?.code === 4001) throw new Error("Switch your wallet to Electroneum to continue.");
+        throw e;
+      }
+      if ((await walletChainId(walletProvider)) !== CHAIN_ID) {
+        throw new Error("Your wallet is still on another network. Switch it to Electroneum and try again.");
+      }
+    }
+    const provider = new ethers.BrowserProvider(walletProvider, "any");
+    const { chainId: actual } = await provider.getNetwork();
+    if (Number(actual) !== CHAIN_ID) throw new Error("Your wallet is on another network. Switch it to Electroneum and try again.");
+    return provider.getSigner();
+  }, [walletProvider]);
 
   return {
     address: isConnected && address ? ethers.getAddress(address) : null,
@@ -66,7 +94,8 @@ export function useWallet() {
     wrongNetwork,
     connect: () => open(),
     openAccount: () => open({ view: "Account" }),
-    switchToElectroneum: () => switchNetwork(electroneum),
+    switchToElectroneum: () =>
+      Promise.resolve(walletProvider ? switchWallet(walletProvider, electroneum) : switchNetwork(electroneum)).catch(() => {}),
     disconnect,
     getSigner,
   };
