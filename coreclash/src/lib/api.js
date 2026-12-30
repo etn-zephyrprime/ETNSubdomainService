@@ -28,6 +28,7 @@ export const api = {
   league: (week) => request(`/league${week != null ? `?week=${week}` : ""}`),
   leagueHistory: (limit = 52) => request(`/league/history?limit=${limit}`),
   prices: () => request("/prices"),
+  burns: () => request("/burns"),
   nfts: (address) => request(`/players/${address}/nfts`),
   checkTeam: (nftContracts, nftIds) => post("/check-team", { nftContracts, nftIds }),
   names: (addresses) => request(`/names?addresses=${addresses.join(",")}`),

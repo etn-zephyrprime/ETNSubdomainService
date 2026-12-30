@@ -181,26 +181,36 @@ export async function announceSettled(game) {
 
   // The battle picture: rendered in memory, uploaded, then dropped — nothing is stored. Any failure
   // (render, IPFS, Telegram photo upload) falls back to the plain text message so the result is never lost.
-  await postWithImage(caption, async () => {
-    const side = (addr) => (addr?.toLowerCase() === game.player1?.toLowerCase() ? "left" : "right");
-    const winnerSide = game.outcome === "tie" ? "tie" : side(game.winner);
-    const battle = typeof game.battle === "string" ? JSON.parse(game.battle) : game.battle;
-    const [leftNfts, rightNfts] = await Promise.all([teamForCard(parseTeam(game.team1)), teamForCard(parseTeam(game.team2))]);
-    const leagueLine = game.league_win_counted === false ? "Win not counted (3 vs this opponent)" : "+1 league win";
-    return renderBattleCard({
-      title: names.card,
-      subtitle:
-        game.mode === "league"
-          ? game.outcome === "tie" ? "Draw — both entries go to the weekly pot" : leagueLine
-          : prizeAmount ? (game.outcome === "tie" ? `Draw — ${prizeAmount} split between both players` : `Prize: ${prizeAmount}`) : null,
-      left: { name: p1Name, nfts: leftNfts },
-      right: { name: p2Name, nfts: rightNfts },
-      winner: winnerSide,
-      score: roundScore(battle),
-      forfeit: game.outcome === "forfeit" ? (winnerSide === "left" ? "right" : "left") : null,
-      ...roundsForCard(battle, leftNfts, rightNfts),
-    });
-  }, `core-clash-${game.game_id}.png`);
+  await postWithImage(caption, () => renderResultImage(game, { names, p1Name, p2Name, prizeAmount }), `core-clash-${game.game_id}.png`);
+}
+
+/**
+ * The battle result picture (the one posted to Telegram) for a settled game row. Also served on the
+ * site (/coreclash/games/:id/result.png), so "the image" and the site always show the same thing.
+ */
+export async function renderResultImage(game, pre = {}) {
+  const names = pre.names || (await battleNames(game));
+  const [p1Name, p2Name] = pre.p1Name ? [pre.p1Name, pre.p2Name] : await Promise.all([nameOf(game.player1), nameOf(game.player2)]);
+  const prizeAmount =
+    pre.prizeAmount !== undefined ? pre.prizeAmount : game.mode === "staked" && game.pot ? amount(game.token1, BigInt(String(game.pot)) - BigInt(String(game.fee || 0))) : null;
+  const side = (addr) => (addr?.toLowerCase() === game.player1?.toLowerCase() ? "left" : "right");
+  const winnerSide = game.outcome === "tie" ? "tie" : side(game.winner);
+  const battle = typeof game.battle === "string" ? JSON.parse(game.battle) : game.battle;
+  const [leftNfts, rightNfts] = await Promise.all([teamForCard(parseTeam(game.team1)), teamForCard(parseTeam(game.team2))]);
+  const leagueLine = game.league_win_counted === false ? "Win not counted (3 vs this opponent)" : "+1 league win";
+  return renderBattleCard({
+    title: names.card,
+    subtitle:
+      game.mode === "league"
+        ? game.outcome === "tie" ? "Draw — both entries go to the weekly pot" : leagueLine
+        : prizeAmount ? (game.outcome === "tie" ? `Draw — ${prizeAmount} split between both players` : `Prize: ${prizeAmount}`) : null,
+    left: { name: p1Name, nfts: leftNfts },
+    right: { name: p2Name, nfts: rightNfts },
+    winner: winnerSide,
+    score: roundScore(battle),
+    forfeit: game.outcome === "forfeit" ? (winnerSide === "left" ? "right" : "left") : null,
+    ...roundsForCard(battle, leftNfts, rightNfts),
+  });
 }
 
 export async function announceCancelled(game) {

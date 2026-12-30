@@ -10,6 +10,7 @@ import { League } from "./components/League.jsx";
 import { HowToPlay } from "./components/HowToPlay.jsx";
 import { Modal, Spinner } from "./components/ui.jsx";
 import { LoadingScreen } from "./components/LoadingScreen.jsx";
+import { BurnCards } from "./components/BurnCards.jsx";
 
 const VIEWS = [
   ["play", "Play"],
@@ -157,6 +158,7 @@ export default function App() {
             <p className="muted">The game server may be starting up — this page will retry automatically.</p>
           </div>
         )}
+        {cfg && view === "play" && <BurnCards />}
         {cfg && view === "play" && (
           <div className="play">
             <CreateClash cfg={cfg} wallet={wallet} onCreated={() => setRefreshKey((k) => k + 1)} />
