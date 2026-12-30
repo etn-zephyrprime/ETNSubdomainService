@@ -31,10 +31,17 @@ export function BurnCards() {
             <div className="muted small">
               {total == null
                 ? "Loading…"
-                : `${fmtAmount(t.staked, 18, 4)} from staked-game fees · ${fmtAmount(t.league, 18, 4)} from the weekly league`}
+                : [
+                    `${fmtAmount(t.staked, 18, 4)} from staked-game fees`,
+                    `${fmtAmount(t.league, 18, 4)} from the weekly league`,
+                    t.legacy && BigInt(t.legacy) > 0n ? `${fmtAmount(t.legacy, 18, 4)} from the original game` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
             </div>
             <div className="burn-foot muted small">
-              {t.symbol === "CORE" ? "Destroyed for good — CORE's total supply goes down." : "Sent to the dead address — out of circulation for good."} Since Core Clash relaunched.
+              {t.symbol === "CORE" ? "Destroyed for good — CORE's total supply goes down." : "Sent to the dead address — out of circulation for good."}
+              {t.legacy && BigInt(t.legacy) > 0n ? " Includes the original Core Clash game." : " Since Core Clash relaunched."}
             </div>
           </div>
         );

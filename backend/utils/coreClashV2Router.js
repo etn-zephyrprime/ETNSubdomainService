@@ -307,7 +307,20 @@ router.get("/coreclash/games/:id/result.png", async (req, res) => {
   }
 });
 
-// Lifetime CORE / CLUB burned by the game (staked-game fees + the league's weekly 5%), from indexed events.
+// Lifetime CORE / CLUB burned by the game (staked-game fees + the league's weekly 5%), from indexed events,
+// plus what the ORIGINAL game contracts burned before the relaunch.
+//
+// Both burned CORE by sending it to the zero address in settleGame (summed from their CORE transfers to
+// 0x0/0xdead on Blockscout, checked 31 Dec 2026; neither ever burned CLUB or any other token):
+//   CoreClashGame             0x113129F0865058A840d7ad78A655735A590C7c03 — 1 burn,   15 Jan 2026,          0.1 CORE
+//   CoreClashTradingCardGame  0xBB9ec09EAB6D680E2A6c4794C34A9B3C0208fce2 — 94 burns, 25 Jan – 10 Aug 2026, 294.7 CORE
+// Both are retired and hold no tokens, so the 294.8 total is final — a constant, not a live lookup.
+const LEGACY_BURNED = {
+  "0x309b916b3a90cb3e071697ea9680e9217a30066f": {
+    amount: 100000000000000000n + 294_700000000000000000n, // 0.1 + 294.7 = 294.8 CORE
+    contracts: ["0x113129f0865058a840d7ad78a655735a590c7c03", "0xbb9ec09eab6d680e2a6c4794c34a9b3c0208fce2"],
+  },
+};
 let burnsCache = null;
 router.get("/coreclash/burns", async (req, res) => {
   try {
@@ -319,7 +332,17 @@ router.get("/coreclash/burns", async (req, res) => {
         const l = league.find((r) => String(r.token).toLowerCase() === addr);
         const sb = BigInt(String(s?.burned || "0").split(".")[0]);
         const lb = BigInt(String(l?.burned || "0").split(".")[0]);
-        return { token: addr, symbol: t.symbol, staked: sb.toString(), league: lb.toString(), total: (sb + lb).toString(), stakedGames: s?.games || 0, leagueWeeks: l?.weeks || 0 };
+        const legacy = LEGACY_BURNED[addr]?.amount || 0n;
+        return {
+          token: addr,
+          symbol: t.symbol,
+          staked: sb.toString(),
+          league: lb.toString(),
+          legacy: legacy.toString(), // burned by the original game contract
+          total: (sb + lb + legacy).toString(),
+          stakedGames: s?.games || 0,
+          leagueWeeks: l?.weeks || 0,
+        };
       });
       burnsCache = { at: Date.now(), body: { tokens, since: "2026-12-29T21:47:49Z" } };
     }
