@@ -161,6 +161,44 @@ function banner(ctx, text, cx, y, color, textColor = "#0a0d0b") {
   ctx.restore();
 }
 
+// ---------------------------------------------------------------- shared layout
+
+/** The Argus near-black green with green (left) and blue (right) glow pools, plus an optional extra glow. */
+function drawBackdrop(ctx, extraGlow = null) {
+  const bg = ctx.createRadialGradient(CARD_W / 2, -80, 50, CARD_W / 2, -80, CARD_W);
+  bg.addColorStop(0, "#0c1512");
+  bg.addColorStop(0.5, "#070d0a");
+  bg.addColorStop(1, "#050908");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  glow(ctx, 160, 140, 420, "rgba(24,187,26,0.22)");
+  glow(ctx, CARD_W - 160, 140, 400, "rgba(0,198,255,0.16)");
+  if (extraGlow) glow(ctx, extraGlow.x, extraGlow.y ?? 360, 340, extraGlow.color);
+}
+
+/** Logo + glowing title + subtitle on the left, CORE CLASH + site on the right. */
+async function drawHeader(ctx, title, subtitle) {
+  const logo = await coreClashLogo();
+  if (logo) ctx.drawImage(logo, 36, 22, 76, 76);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = `bold 34px "CC Orbitron"`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  glowText(ctx, title, 128, 50, "rgba(24,187,26,0.9)", [4, 14]);
+  if (subtitle) {
+    ctx.font = `bold 22px "CC Exo"`;
+    ctx.fillStyle = "#9a9a9a";
+    ctx.fillText(fitText(ctx, subtitle, 760), 130, 86);
+  }
+  ctx.textAlign = "right";
+  ctx.font = `bold 16px "CC Orbitron"`;
+  ctx.fillStyle = GREEN;
+  ctx.fillText("CORE CLASH", CARD_W - 40, 50);
+  ctx.fillStyle = "#6f7a73";
+  ctx.font = `bold 15px "CC Exo"`;
+  ctx.fillText("coreclash.planetzephyros.xyz", CARD_W - 40, 76);
+}
+
 // ---------------------------------------------------------------- the card
 
 /**
@@ -177,39 +215,9 @@ function banner(ctx, text, cx, y, color, textColor = "#0a0d0b") {
 export async function renderBattleCard({ title, subtitle, left, right, winner, score = null, forfeit = null }) {
   const canvas = createCanvas(CARD_W, CARD_H);
   const ctx = canvas.getContext("2d");
-
-  // background: the Argus near-black green with green (left) and blue (right) glow pools
-  const bg = ctx.createRadialGradient(CARD_W / 2, -80, 50, CARD_W / 2, -80, CARD_W);
-  bg.addColorStop(0, "#0c1512");
-  bg.addColorStop(0.5, "#070d0a");
-  bg.addColorStop(1, "#050908");
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, CARD_W, CARD_H);
-  glow(ctx, 160, 140, 420, "rgba(24,187,26,0.22)");
-  glow(ctx, CARD_W - 160, 140, 400, "rgba(0,198,255,0.16)");
   const winX = winner === "left" ? 290 : winner === "right" ? CARD_W - 290 : null;
-  if (winX) glow(ctx, winX, 360, 340, "rgba(232,191,76,0.14)");
-
-  // header: logo + title + subtitle
-  const logo = await coreClashLogo();
-  if (logo) ctx.drawImage(logo, 36, 22, 76, 76);
-  ctx.fillStyle = "#ffffff";
-  ctx.font = `bold 34px "CC Orbitron"`;
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  glowText(ctx, title, 128, 50, "rgba(24,187,26,0.9)", [4, 14]);
-  if (subtitle) {
-    ctx.font = `bold 22px "CC Exo"`;
-    ctx.fillStyle = "#9a9a9a";
-    ctx.fillText(subtitle, 130, 86);
-  }
-  ctx.textAlign = "right";
-  ctx.font = `bold 16px "CC Orbitron"`;
-  ctx.fillStyle = GREEN;
-  ctx.fillText("CORE CLASH", CARD_W - 40, 50);
-  ctx.fillStyle = "#6f7a73";
-  ctx.font = `bold 15px "CC Exo"`;
-  ctx.fillText("coreclash.planetzephyros.xyz", CARD_W - 40, 76);
+  drawBackdrop(ctx, winX ? { x: winX, color: "rgba(232,191,76,0.14)" } : null);
+  await drawHeader(ctx, title, subtitle);
 
   // team panels
   const panelY = 128, panelH = 452, panelW = 500; // 200px gap in the middle for VS
@@ -289,4 +297,126 @@ export function roundScore(battle) {
   const p1 = rounds.filter((r) => r.winner === "player1").length;
   const p2 = rounds.filter((r) => r.winner === "player2").length;
   return `${p1} – ${p2}`;
+}
+
+// ---------------------------------------------------------------- created / joined (no NFT artwork)
+
+const PANEL_Y = 128, PANEL_H = 452, PANEL_W = 500;
+const SIDE_X = { left: 40, right: CARD_W - 40 - PANEL_W };
+
+/** A team panel with three locked "?" slots — never any NFT art (teams stay private on these cards). */
+function drawHiddenPanel(ctx, key, { label, name, accent, note, dashed = false, highlight = null }) {
+  const x = SIDE_X[key];
+  ctx.save();
+  ctx.fillStyle = "rgba(15,15,15,0.82)";
+  roundRect(ctx, x, PANEL_Y, PANEL_W, PANEL_H, 6);
+  ctx.fill();
+  ctx.strokeStyle = highlight || "#2b2f2c";
+  ctx.lineWidth = highlight ? 3 : 1.5;
+  if (dashed) ctx.setLineDash([12, 10]);
+  if (highlight) { ctx.shadowColor = highlight; ctx.shadowBlur = 22; }
+  roundRect(ctx, x, PANEL_Y, PANEL_W, PANEL_H, 6);
+  ctx.stroke();
+  ctx.restore();
+  if (!dashed) brackets(ctx, x - 1, PANEL_Y - 1, PANEL_W + 2, PANEL_H + 2, highlight || accent);
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "alphabetic";
+  ctx.font = `bold 14px "CC Orbitron"`;
+  ctx.fillStyle = accent;
+  ctx.fillText(label, x + PANEL_W / 2, PANEL_Y + 40);
+  ctx.font = `bold 32px "CC Exo"`;
+  ctx.fillStyle = dashed ? "#8a918c" : "#ffffff";
+  ctx.fillText(fitText(ctx, name, PANEL_W - 40), x + PANEL_W / 2, PANEL_Y + 82);
+
+  const size = 142, gap = 14;
+  const startX = x + (PANEL_W - (size * 3 + gap * 2)) / 2;
+  for (let i = 0; i < 3; i++) {
+    const cx = startX + i * (size + gap), cy = PANEL_Y + 112;
+    ctx.save();
+    ctx.fillStyle = "#101512";
+    roundRect(ctx, cx, cy, size, size, 10);
+    ctx.fill();
+    ctx.strokeStyle = dashed ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.14)";
+    ctx.lineWidth = 2;
+    if (dashed) ctx.setLineDash([8, 8]);
+    roundRect(ctx, cx, cy, size, size, 10);
+    ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = dashed ? "#26302a" : "#3a4a3f";
+    ctx.font = `bold ${dashed ? 64 : 72}px "CC Orbitron"`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(dashed ? "+" : "?", cx + size / 2, cy + size / 2 + 4);
+  }
+  if (note) {
+    ctx.fillStyle = "#9aa39d";
+    ctx.font = `bold 19px "CC Exo"`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillText(fitText(ctx, note, PANEL_W - 40), x + PANEL_W / 2, PANEL_Y + 274);
+  }
+}
+
+/** Stake / entry amount, centred at (cx, y). Text only — no token logos (the CLUB logo is a character
+ *  portrait, and these cards carry no character art at all). */
+async function drawStake(ctx, { label = "STAKE", text }, cx, y, size = 34) {
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `bold 13px "CC Orbitron"`;
+  ctx.fillStyle = "#6f7a73";
+  ctx.fillText(label, cx, y - size / 2 - 14);
+  ctx.font = `bold ${size}px "CC Orbitron"`;
+  ctx.fillStyle = "#ffffff";
+  glowText(ctx, text, cx, y + 6, "rgba(24,187,26,0.6)", [8]);
+}
+
+function drawVs(ctx, under = null) {
+  const cx = CARD_W / 2, cy = PANEL_Y + 190;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `bold 84px "CC Orbitron"`;
+  ctx.fillStyle = "#ffffff";
+  glowText(ctx, "VS", cx, cy, "rgba(24,187,26,0.95)", [6, 22, 48]);
+  if (under) {
+    ctx.font = `bold 13px "CC Orbitron"`;
+    ctx.fillStyle = "#6f7a73";
+    ctx.fillText(under, cx, cy + 82);
+  }
+}
+
+/**
+ * New game: player 1's hidden team on the left, an open "your team here" slot on the right.
+ * @param {{title:string, subtitle?:string, player:string, stakes:{label?:string,text:string}, cta?:string}} p
+ * @returns {Promise<Buffer>} PNG
+ */
+export async function renderCreatedCard({ title, subtitle, player, stakes, cta = "JOIN THE BATTLE" }) {
+  const canvas = createCanvas(CARD_W, CARD_H);
+  const ctx = canvas.getContext("2d");
+  drawBackdrop(ctx);
+  await drawHeader(ctx, title, subtitle);
+  drawHiddenPanel(ctx, "left", { label: "CHALLENGER", name: player, accent: GREEN, note: "Team locked in and hidden" });
+  drawHiddenPanel(ctx, "right", { label: "OPPONENT", name: "Waiting for a challenger…", accent: BLUE, dashed: true, note: "Pick your 3 and take them on" });
+  drawVs(ctx);
+  await drawStake(ctx, stakes, SIDE_X.left + PANEL_W / 2, PANEL_Y + PANEL_H - 58);
+  banner(ctx, cta, SIDE_X.right + PANEL_W / 2, PANEL_Y + PANEL_H - 84, GREEN);
+  return canvas.toBuffer("image/png");
+}
+
+/**
+ * Game joined: both players, both teams hidden on the card (no NFT art), battle under way.
+ * @param {{title:string, subtitle?:string, left:string, right:string, leftStake:{label?,text}, rightStake:{label?,text}}} p
+ * @returns {Promise<Buffer>} PNG
+ */
+export async function renderJoinedCard({ title, subtitle, left, right, leftStake, rightStake }) {
+  const canvas = createCanvas(CARD_W, CARD_H);
+  const ctx = canvas.getContext("2d");
+  drawBackdrop(ctx, { x: CARD_W / 2, y: 320, color: "rgba(24,187,26,0.12)" });
+  await drawHeader(ctx, title, subtitle);
+  drawHiddenPanel(ctx, "left", { label: "PLAYER 1", name: left, accent: GREEN, note: "Team locked in" });
+  drawHiddenPanel(ctx, "right", { label: "PLAYER 2", name: right, accent: BLUE, note: "Team locked in" });
+  drawVs(ctx, "BATTLE UNDER WAY");
+  await drawStake(ctx, leftStake, SIDE_X.left + PANEL_W / 2, PANEL_Y + PANEL_H - 58);
+  await drawStake(ctx, rightStake, SIDE_X.right + PANEL_W / 2, PANEL_Y + PANEL_H - 58);
+  return canvas.toBuffer("image/png");
 }
