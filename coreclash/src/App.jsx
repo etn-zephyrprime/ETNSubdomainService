@@ -57,6 +57,16 @@ function useSlow(done, ms = 4000) {
   return slow;
 }
 
+/** Argus's mark: the green Lucide "eye" from the Argus dashboard header. */
+function ArgusEye() {
+  return (
+    <svg className="argus-eye" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
 function WalletButton({ wallet }) {
   const name = useName(wallet.address);
   if (!wallet.isConnected) {
@@ -158,7 +168,6 @@ export default function App() {
             <p className="muted">The game server may be starting up — this page will retry automatically.</p>
           </div>
         )}
-        {cfg && view === "play" && <BurnCards />}
         {cfg && view === "play" && (
           <div className="play">
             <CreateClash cfg={cfg} wallet={wallet} onCreated={() => setRefreshKey((k) => k + 1)} />
@@ -176,6 +185,7 @@ export default function App() {
               <img key={c.key} src={COLLECTION_BANNERS[c.key]} alt={c.name} title={c.name} loading="lazy" />
             ))}
         </div>
+        {cfg && <BurnCards />}
         <div className="links">
           <span className="pz">
             <img src="/img/PlanetZephyrosLogo.png" alt="" /> Planet Zephyros
@@ -186,11 +196,11 @@ export default function App() {
           <a href={LINKS.x} target="_blank" rel="noreferrer">
             X
           </a>
-          <a href={LINKS.nameService} target="_blank" rel="noreferrer">
-            Name Service
+          <a className="brand-link" href={LINKS.nameService} target="_blank" rel="noreferrer">
+            <img src="/img/SubdomainLogo.png" alt="" /> ETN Subdomain Service
           </a>
-          <a href={LINKS.dashboard} target="_blank" rel="noreferrer">
-            Dashboard
+          <a className="brand-link" href={LINKS.dashboard} target="_blank" rel="noreferrer">
+            <ArgusEye /> Argus
           </a>
           {cfg && (
             <a href={`${EXPLORER_BASE_URL}/address/${cfg.gameAddress}`} target="_blank" rel="noreferrer">
