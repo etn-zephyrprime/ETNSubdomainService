@@ -106,12 +106,13 @@ export function Stats({ nft, compact }) {
 const LOGO = "/img/CoreClashLogo.png";
 
 /** Tries each src in turn (fast cached thumbnail → original IPFS image → logo) when one fails to load. */
-function NftImg({ sources, alt = "" }) {
+export function NftImg({ sources, alt = "" }) {
   const list = [...sources.filter(Boolean), LOGO];
   const [i, setI] = useState(0);
   const key = list.join("|");
   useEffect(() => setI(0), [key]);
-  return <img src={list[Math.min(i, list.length - 1)]} alt={alt} loading="lazy" decoding="async" onError={() => setI((n) => Math.min(n + 1, list.length - 1))} />;
+  const src = list[Math.min(i, list.length - 1)];
+  return <img src={src} className={src === LOGO ? "logo-fallback" : undefined} alt={alt} loading="lazy" decoding="async" onError={() => setI((n) => Math.min(n + 1, list.length - 1))} />;
 }
 
 /** A card for an owned NFT (from /players/:addr/nfts). */

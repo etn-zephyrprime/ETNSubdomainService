@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api.js";
-import { NftCard, Spinner, Stats } from "./ui.jsx";
+import { NftCard, NftImg, Spinner, Stats } from "./ui.jsx";
+import { nftImageUrl } from "../lib/nftCache.js";
 import { quickTeamCheck, factionOf, isRare, trait } from "../lib/format.js";
 import { COLLECTION_BANNERS } from "../lib/config.js";
 import { readCachedNfts, writeCachedNfts } from "../lib/nftCache.js";
@@ -91,7 +92,7 @@ export function TeamPicker({ address, collections, value, onChange, busyNfts = n
               <div className="slot-label">Round {i + 1}</div>
               {n ? (
                 <>
-                  <img src={n.image || "/img/CoreClashLogo.png"} alt="" />
+                  <NftImg sources={[nftImageUrl(n.collection, n.tokenId), n.image]} />
                   <div className="slot-name">
                     {n.name} <span className="muted">#{n.tokenId}</span>
                   </div>
