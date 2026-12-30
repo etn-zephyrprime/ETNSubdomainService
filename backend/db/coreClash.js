@@ -244,6 +244,22 @@ export async function listFinalizedWeekTimes() {
   return res?.rows || [];
 }
 
+/** Finalized weeks, newest first, each with its per-token pots/prizes — the league's hall of fame. */
+export async function listFinalizedWeeksWithPots(limit = 52) {
+  const res = await query(
+    `SELECT w.week, w.top, w.finalized_at,
+            COALESCE(json_agg(json_build_object('token', p.token, 'pot', p.pot::text, 'prizes', p.prizes)) FILTER (WHERE p.token IS NOT NULL), '[]') AS pots
+       FROM coreclash_league_weeks w
+       LEFT JOIN coreclash_league_pots p ON p.week = w.week
+      WHERE w.finalized
+      GROUP BY w.week, w.top, w.finalized_at
+      ORDER BY w.week DESC
+      LIMIT $1`,
+    [limit]
+  );
+  return res?.rows || [];
+}
+
 export async function listUnannouncedFinalizedWeeks() {
   const res = await query("SELECT * FROM coreclash_league_weeks WHERE finalized AND NOT announced ORDER BY week ASC");
   return res?.rows || [];
