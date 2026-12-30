@@ -11,6 +11,7 @@ import { ethers } from "ethers";
 import { sendCoreClashMessage, sendCoreClashPhoto, escapeHtml, coreClashBotConfigured } from "../../utils/coreClashTelegram.js";
 import { renderBattleCard, renderCreatedCard, renderJoinedCard, renderStandingsCard, renderFinalCard, roundScore } from "./battleCard.js";
 import { weekStart } from "./standings.js";
+import { leagueLabelFor, battleTag, leagueWeekNumber } from "./battleLabels.js";
 import { getMetadataFor } from "./metadata.js";
 import { createPrimaryNameResolver } from "../../utils/primaryNameResolver.js";
 import { getProvider } from "./chain.js";
@@ -59,7 +60,16 @@ async function postWithImage(caption, render, filename) {
   }
 }
 
-const cardTitle = (game) => `${game.mode === "league" ? "LEAGUE" : "STAKED"} BATTLE #${game.game_id}`;
+/** { caption: "League · Wk1 Battle 2" / "Staked battle #5", card: "LEAGUE WK1 BATTLE 2" (the title font has no "·") / "STAKED BATTLE #5" }.
+ *  A league battle is only numbered once it's joined; before that it's "New league battle". */
+async function battleNames(game) {
+  if (game.mode === "league") {
+    const label = game.joined_at ? await leagueLabelFor(game).catch(() => null) : null;
+    if (label) return { caption: `League · ${battleTag(game, label)}`, card: `LEAGUE ${battleTag(game, label).toUpperCase()}` };
+    if (!game.joined_at) return { caption: "New league battle", card: "NEW LEAGUE BATTLE" };
+  }
+  return { caption: `${modeLabel(game.mode)} #${game.game_id}`, card: `${game.mode === "league" ? "LEAGUE" : "STAKED"} BATTLE #${game.game_id}` };
+}
 
 // Created / joined pictures never show NFT artwork: player 1's team is hidden until the reveal, and the
 // cards stay character-free by design (the result card is the one that shows the teams).
@@ -68,8 +78,9 @@ export async function announceCreated(game) {
   const player = await nameOf(game.player1);
   const stake = amount(game.token1, game.amount1);
   const league = game.mode === "league";
+  const names = await battleNames(game);
   const caption =
-    `🎮 <b>${modeLabel(game.mode)} #${escapeHtml(game.game_id)}</b> created\n` +
+    `🎮 <b>${escapeHtml(names.caption)}</b> created\n` +
     `By: <b>${escapeHtml(player)}</b>\n` +
     `${league ? "Entry" : "Stake"}: <b>${escapeHtml(stake)}</b>\n` +
     `<a href="${GAME_URL}">Join the battle</a>`;
@@ -77,7 +88,7 @@ export async function announceCreated(game) {
     caption,
     () =>
       renderCreatedCard({
-        title: cardTitle(game),
+        title: names.card,
         subtitle: league ? "Weekly league — top 3 share the pot" : "Open challenge — winner takes the pot",
         player,
         stakes: { label: league ? "ENTRY" : "STAKE", text: stake },
@@ -91,15 +102,16 @@ export async function announceJoined(game) {
   const [p1, p2] = await Promise.all([nameOf(game.player1), nameOf(game.player2)]);
   const league = game.mode === "league";
   const label = league ? "ENTRY" : "STAKE";
+  const names = await battleNames(game);
   const caption =
-    `⚔️ <b>${modeLabel(game.mode)} #${escapeHtml(game.game_id)}</b> joined\n` +
+    `⚔️ <b>${escapeHtml(names.caption)}</b> joined\n` +
     `<b>${escapeHtml(p1)}</b> vs <b>${escapeHtml(p2)}</b>\n` +
     `Result coming up…`;
   await postWithImage(
     caption,
     () =>
       renderJoinedCard({
-        title: cardTitle(game),
+        title: names.card,
         subtitle: "Battle joined — result coming up",
         left: p1,
         right: p2,
@@ -128,22 +140,23 @@ function parseTeam(t) {
 
 export async function announceSettled(game) {
   if (!coreClashBotConfigured()) return; // don't spend ENS lookups on a message that won't be sent
-  const id = escapeHtml(game.game_id);
+  const names = await battleNames(game);
+  const id = escapeHtml(names.caption);
   if (game.outcome === "refund") {
-    await post(`↩️ <b>${modeLabel(game.mode)} #${id}</b> refunded to both players`);
+    await post(`↩️ <b>${id}</b> refunded to both players`);
     return;
   }
   const [p1Name, p2Name] = await Promise.all([nameOf(game.player1), nameOf(game.player2)]);
   const prizeAmount = game.mode === "staked" && game.pot ? amount(game.token1, BigInt(String(game.pot)) - BigInt(String(game.fee || 0))) : null;
   let caption;
   if (game.outcome === "tie") {
-    caption = `🤝 <b>${modeLabel(game.mode)} #${id}</b> — it's a tie!\n<b>${escapeHtml(p1Name)}</b> vs <b>${escapeHtml(p2Name)}</b>`;
+    caption = `🤝 <b>${id}</b> — it's a tie!\n<b>${escapeHtml(p1Name)}</b> vs <b>${escapeHtml(p2Name)}</b>`;
   } else {
     const winner = escapeHtml(game.winner?.toLowerCase() === game.player1?.toLowerCase() ? p1Name : p2Name);
     const forfeit = game.outcome === "forfeit" ? " (opponent forfeited)" : "";
     const prize = prizeAmount ? `\nPrize: <b>${escapeHtml(prizeAmount)}</b>` : "";
     const league = game.mode === "league" ? (game.league_win_counted === false ? "\n(win not counted: already 3 wins vs this opponent this week)" : "\n+1 league win") : "";
-    caption = `🏆 <b>${modeLabel(game.mode)} #${id}</b>\nWinner: <b>${winner}</b>${forfeit}${prize}${league}`;
+    caption = `🏆 <b>${id}</b>\nWinner: <b>${winner}</b>${forfeit}${prize}${league}`;
   }
 
   // The battle picture: rendered in memory, uploaded, then dropped — nothing is stored. Any failure
@@ -155,7 +168,7 @@ export async function announceSettled(game) {
     const [leftNfts, rightNfts] = await Promise.all([teamForCard(parseTeam(game.team1)), teamForCard(parseTeam(game.team2))]);
     const leagueLine = game.league_win_counted === false ? "Win not counted (3 vs this opponent)" : "+1 league win";
     return renderBattleCard({
-      title: `${game.mode === "league" ? "LEAGUE" : "STAKED"} BATTLE #${game.game_id}`,
+      title: names.card,
       subtitle:
         game.mode === "league"
           ? game.outcome === "tie" ? "Draw — both entries go to the weekly pot" : leagueLine
@@ -171,7 +184,11 @@ export async function announceSettled(game) {
 
 export async function announceCancelled(game) {
   if (!coreClashBotConfigured()) return; // don't spend ENS lookups on a message that won't be sent
-  await post(`❌ <b>${modeLabel(game.mode)} #${escapeHtml(game.game_id)}</b> cancelled`);
+  if (game.mode === "league" && !game.joined_at) {
+    await post(`❌ <b>Open league battle</b> by <b>${escapeHtml(await nameOf(game.player1))}</b> cancelled`);
+    return;
+  }
+  await post(`❌ <b>${escapeHtml((await battleNames(game)).caption)}</b> cancelled`);
 }
 
 const isZeroAddr = (a) => !a || /^0x0+$/i.test(a);
@@ -209,7 +226,7 @@ export async function announceStandings({ week, standings, pots, final = false, 
       }))
     );
     lines = places.map((p, i) => (p.name ? `${medals[i]} <b>${escapeHtml(p.name)}</b>${p.prize ? ` — ${escapeHtml(p.prize)}` : ""}` : `${medals[i]} — unfilled (rolls into next week)`));
-    render = () => renderFinalCard({ title: "LEAGUE WEEK FINAL", subtitle: weekRange(week), places, potLines });
+    render = () => renderFinalCard({ title: `LEAGUE WEEK ${leagueWeekNumber(week)} FINAL`, subtitle: weekRange(week), places, potLines });
   } else {
     const ranked = standings.filter((s) => s.rank);
     const rows = await Promise.all(ranked.slice(0, 8).map(async (s) => ({ rank: s.rank, name: await nameOf(s.address), wins: s.wins, games: s.games })));
@@ -217,11 +234,11 @@ export async function announceStandings({ week, standings, pots, final = false, 
       ? rows.slice(0, 5).map((r, i) => `${medals[i] || `${i + 1}.`} <b>${escapeHtml(r.name)}</b> — ${r.wins} win${r.wins === 1 ? "" : "s"} (${r.games} played)`)
       : ["No wins yet — the top 3 spots are wide open!"];
     render = () =>
-      renderStandingsCard({ title: "LEAGUE STANDINGS", subtitle: `Week of ${weekRange(week)}`, rows, potLines, endsIn: timeUntil(weekStart(week + 1)) });
+      renderStandingsCard({ title: `WEEK ${leagueWeekNumber(week)} STANDINGS`, subtitle: weekRange(week), rows, potLines, endsIn: timeUntil(weekStart(week + 1)) });
   }
   const title = final
-    ? `🏁 <b>Core Clash League — final results</b>\n${escapeHtml(weekRange(week))}`
-    : `📊 <b>Core Clash League — this week</b>\n${escapeHtml(weekRange(week))} · ends in ${escapeHtml(timeUntil(weekStart(week + 1)))}`;
+    ? `🏁 <b>Core Clash League — Week ${leagueWeekNumber(week)} final results</b>\n${escapeHtml(weekRange(week))}`
+    : `📊 <b>Core Clash League — Week ${leagueWeekNumber(week)}</b>\n${escapeHtml(weekRange(week))} · ends in ${escapeHtml(timeUntil(weekStart(week + 1)))}`;
   const footer = final ? "\nPrizes are being sent to the winners." : `\nPot: <b>${escapeHtml(potLine)}</b>\nTop 3 win 60% / 20% / 10% of the pot, 5% is burned. <a href="${GAME_URL}">Play now</a>`;
   await postWithImage(`${title}\n\n${lines.join("\n")}\n${footer}`, render, `core-clash-league-${week}${final ? "-final" : ""}.png`);
 }

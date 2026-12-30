@@ -122,7 +122,7 @@ export function CreateClash({ cfg, wallet, onCreated }) {
         {error && <div className="error">{error}</div>}
         {done != null && (
           <div className="success">
-            ✅ Clash #{done} created! Your team stays hidden until someone joins — then the battle is revealed and settled automatically.
+            ✅ {mode === "league" ? "League clash" : `Clash #${done}`} created! Your team stays hidden until someone joins — then the battle is revealed and settled automatically.
           </div>
         )}
       </div>

@@ -76,6 +76,15 @@ export async function applyLeagueResult({ gameId, week, winCounted }) {
   ]);
 }
 
+/** Ids of league games joined in [from, to), in join order — for "Wk1 Battle 2" numbering. */
+export async function listLeagueGameIdsJoinedBetween(from, to) {
+  const res = await query(
+    "SELECT game_id FROM coreclash_games WHERE mode = 'league' AND joined_at >= $1 AND joined_at < $2 ORDER BY joined_at ASC, game_id ASC",
+    [from, to]
+  );
+  return (res?.rows || []).map((r) => String(r.game_id));
+}
+
 export async function getGame(gameId) {
   const res = await query("SELECT * FROM coreclash_games WHERE game_id = $1", [gameId]);
   return res?.rows[0] || null;

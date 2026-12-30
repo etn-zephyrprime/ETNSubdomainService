@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Address, TokenAmount, NftThumb, TxLink, Spinner } from "./ui.jsx";
+import { battleName } from "../lib/battleName.js";
 import { BattleView } from "./BattleView.jsx";
 import { loadSecret } from "../lib/api.js";
 import { cancelGame, revealTeam, settleGame, claimTimeout, friendlyError } from "../lib/contract.js";
@@ -63,7 +64,9 @@ export function GameCard({ game, cfg, wallet, onJoin, onChanged }) {
   return (
     <article className={`game-card status-${game.status} ${isP1 || isP2 ? "mine" : ""}`}>
       <header>
-        <span className="game-id">#{game.id}</span>
+        <span className="game-id" title={`On-chain game #${game.id}`}>
+          {battleName(game)}
+        </span>
         <span className={`badge ${game.mode}`}>{game.mode === "league" ? "🏆 League" : "⚔️ Staked"}</span>
         <span className="stake">
           <TokenAmount token={game.token1} amount={game.amount1} tokens={cfg.tokenList} />
