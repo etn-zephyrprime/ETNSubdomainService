@@ -1,24 +1,14 @@
 import React, { useState } from "react";
-import { PlanetZephyrosLogo, ElectroneumLogo, ElectroSwap, TelegramLogo, XLogo, TransparentSubdomainLogo } from "../../../backend/assets/media.js";
-import { muted, mutedLight, border } from "../theme.js";
-import { SITE_URL } from "../config.js";
-import EcosystemBanner from "../../components/EcosystemBanner.jsx";
+import { muted, mutedLight, border, green } from "../theme.js";
+import EcosystemLinks from "../../components/EcosystemLinks.jsx";
 
-const ELECTRONEUM_URL = "https://electroneum.com";
-const ELECTROSWAP_URL = "https://app.electroswap.io/swap?inputCurrency=ETN&outputCurrency=0x309b916b3a90cb3e071697ea9680e9217a30066f";
 const TELEGRAM_URL = "https://t.me/PlanetZephyros";
 const X_URL = "https://x.com/ETNSubdomain";
 
-function openLink(url) {
-  window.open(url, "_blank", "noopener,noreferrer");
-}
-
-// Same structure/content as the main site's Footer.jsx (ecosystem banners, socials) — reused
-// directly since this dashboard is part of the same Planet Zephyros ecosystem, not a different
-// brand pretending those links don't apply here. Two deliberate differences from a straight copy:
-//   - An extra "ETN Subdomain Service" card in the banner row (that app doesn't link to itself in
-//     its own footer, so this needed adding rather than just copying).
-//   - Terms & Conditions reworked from scratch — the main site's version is entirely about name
+// Laid out like the Core Clash footer: one row of logo links shared with the main site's Footer.jsx
+// (components/EcosystemLinks.jsx — Planet Zephyros, Telegram, X, ETN Subdomain Service, Core Clash),
+// then "How Argus works" and the Terms & Conditions. Unlike the main site's version, the
+// Terms & Conditions are written from scratch — the main site's version is entirely about name
 //     registration ("All registrations are final...", "Renewal reminders are your
 //     responsibility...") which doesn't apply here. Covers what's actually true of this app
 //     instead: every tab except the two paid ones is read-only with no wallet connection; third-
@@ -29,6 +19,7 @@ function openLink(url) {
 //     lock, Telegram alerts). Keep this in step with what those tabs really do (see
 //     backend/db/trackedWallets.js for the wallet limit/cooldown, pnlStatementRouter.js for the
 //     refund rule).
+// eslint-disable-next-line no-unused-vars
 export default function DashboardFooter({ isMobile = false }) {
   const [termsOpen, setTermsOpen] = useState(false);
   return (
@@ -44,64 +35,7 @@ export default function DashboardFooter({ isMobile = false }) {
         alignItems: "center",
       }}
     >
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          gap: 8,
-          fontSize: 13,
-          color: muted,
-          letterSpacing: 1,
-          textTransform: "uppercase",
-          flexWrap: "wrap",
-        }}
-      >
-        {PlanetZephyrosLogo && (
-          <img src={PlanetZephyrosLogo} alt="Planet Zephyros" style={{ height: 24, width: "auto", objectFit: "contain" }} />
-        )}
-        <span>
-          © {new Date().getFullYear()} Planet Zephyros
-        </span>
-      </div>
-
-      <div
-        style={{
-          width: 60,
-          height: 1,
-          background: `linear-gradient(to right, transparent, ${border}, transparent)`,
-          margin: "4px auto",
-        }}
-      />
-
-      <div style={{
-        display: "flex",
-        flexDirection: isMobile ? "column" : "row",
-        gap: 12,
-        width: isMobile ? "100%" : "auto",
-        justifyContent: "center",
-        alignItems: "center",
-        flexWrap: "wrap",
-      }}>
-        <EcosystemBanner onClick={() => openLink(SITE_URL)} imageSrc={TransparentSubdomainLogo} alt="ETN Subdomain Service" isMobile={isMobile} />
-        <EcosystemBanner onClick={() => openLink(ELECTRONEUM_URL)} imageSrc={ElectroneumLogo} alt="Electroneum" isMobile={isMobile} />
-        <EcosystemBanner onClick={() => openLink(ELECTROSWAP_URL)} imageSrc={ElectroSwap} alt="ElectroSwap" isMobile={isMobile} />
-      </div>
-
-      <div style={{ display: "flex", gap: 16, alignItems: "center", marginTop: 4 }}>
-        <img
-          src={TelegramLogo}
-          alt="Telegram"
-          onClick={() => openLink(TELEGRAM_URL)}
-          style={{ height: 26, width: 26, objectFit: "contain", cursor: "pointer", borderRadius: 6 }}
-        />
-        <img
-          src={XLogo}
-          alt="X"
-          onClick={() => openLink(X_URL)}
-          style={{ height: 26, width: 26, objectFit: "contain", cursor: "pointer", borderRadius: 6 }}
-        />
-      </div>
+      <EcosystemLinks self="argus" telegram={TELEGRAM_URL} x={X_URL} accent={green} muted={muted} mutedLight={mutedLight} />
 
       <div style={{ marginTop: 14, textAlign: "center" }}>
         <a href="/about" style={{ fontSize: 12, color: mutedLight, textDecoration: "underline" }}>
