@@ -1,7 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useName, useNftMeta } from "../lib/hooks.js";
 import { shortAddr, fmtAmount, isRare, trait } from "../lib/format.js";
 import { EXPLORER_BASE_URL, TOKEN_LOGOS } from "../lib/config.js";
+import { nftImageUrl } from "../lib/nftCache.js";
 
 export function Modal({ title, onClose, children, wide = false }) {
   // Close on a click on the dim backdrop only: the press must START and END on the backdrop itself.
@@ -102,12 +103,23 @@ export function Stats({ nft, compact }) {
   );
 }
 
+const LOGO = "/img/CoreClashLogo.png";
+
+/** Tries each src in turn (fast cached thumbnail → original IPFS image → logo) when one fails to load. */
+function NftImg({ sources, alt = "" }) {
+  const list = [...sources.filter(Boolean), LOGO];
+  const [i, setI] = useState(0);
+  const key = list.join("|");
+  useEffect(() => setI(0), [key]);
+  return <img src={list[Math.min(i, list.length - 1)]} alt={alt} loading="lazy" decoding="async" onError={() => setI((n) => Math.min(n + 1, list.length - 1))} />;
+}
+
 /** A card for an owned NFT (from /players/:addr/nfts). */
 export function NftCard({ nft, selected, disabled, onClick, slotLabel }) {
   return (
     <button type="button" className={`nft-card ${selected ? "selected" : ""} ${isRare(nft.background) ? "rare" : ""}`} disabled={disabled} onClick={onClick}>
       {slotLabel && <span className="slot-badge">{slotLabel}</span>}
-      <img src={nft.image || "/img/CoreClashLogo.png"} alt={nft.name || `#${nft.tokenId}`} loading="lazy" onError={(e) => (e.currentTarget.src = "/img/CoreClashLogo.png")} />
+      <NftImg sources={[nftImageUrl(nft.collection, nft.tokenId), nft.image]} alt={nft.name || `#${nft.tokenId}`} />
       <div className="nft-name">
         {nft.name || "Unknown"} <span className="muted">#{nft.tokenId}</span>
       </div>
@@ -123,7 +135,7 @@ export function NftThumb({ collection, tokenId, collections }) {
   const col = collections?.find((c) => c.address.toLowerCase() === String(collection).toLowerCase());
   return (
     <div className={`nft-thumb ${isRare(bgOf(meta)) ? "rare" : ""}`} title={`${meta?.name || ""} #${tokenId} (${col?.key || "?"})`}>
-      <img src={meta?.image_http || "/img/CoreClashLogo.png"} alt="" loading="lazy" onError={(e) => (e.currentTarget.src = "/img/CoreClashLogo.png")} />
+      <NftImg sources={[nftImageUrl(collection, tokenId), meta?.image_http]} />
       <span>{meta?.name || `#${tokenId}`}</span>
     </div>
   );

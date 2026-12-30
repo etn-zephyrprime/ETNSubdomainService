@@ -16,6 +16,7 @@ import { computeCommit, randomSalt, sealSecret } from "../services/coreClash/com
 import { validateTeam } from "../services/coreClash/battle.js";
 import { loadTeam, listOwnedNfts, ipfsToHttp, getMetadataFor } from "../services/coreClash/metadata.js";
 import { computeStandings, weekOf, weekStart } from "../services/coreClash/standings.js";
+import { getNftThumbnail } from "../services/coreClash/nftImages.js";
 import * as db from "../db/coreClash.js";
 import { createPrimaryNameResolver } from "./primaryNameResolver.js";
 
@@ -270,6 +271,21 @@ router.get("/coreclash/metadata/:collection/:tokenId", async (req, res) => {
   } catch {
     res.status(502).json({ error: "Couldn't load metadata" });
   }
+});
+
+// Small JPEG thumbnail of an NFT's art (fetched from IPFS once, cached in memory). IPFS art never changes,
+// so browsers may keep it for a year; ?v= is there to bust that if the thumbnail format ever changes.
+router.get("/coreclash/nft-image/:collection/:tokenId", async (req, res) => {
+  const collection = String(req.params.collection).toLowerCase();
+  const { tokenId } = req.params;
+  if (!COLLECTION_BY_ADDRESS[collection] || !/^\d{1,78}$/.test(tokenId)) return res.status(400).json({ error: "Unknown NFT" });
+  const thumb = await getNftThumbnail(collection, tokenId);
+  if (!thumb) {
+    res.set("Cache-Control", "no-store");
+    return res.status(404).json({ error: "Image not available" });
+  }
+  res.set("Cache-Control", "public, max-age=31536000, immutable");
+  res.type("image/jpeg").send(thumb);
 });
 
 router.get("/coreclash/league", async (req, res) => {
