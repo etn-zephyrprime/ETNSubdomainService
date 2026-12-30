@@ -5,10 +5,11 @@ import { GameCard } from "./GameCard.jsx";
 import { JoinModal } from "./JoinModal.jsx";
 import { Spinner } from "./ui.jsx";
 
+// No separate "Live" tab: joined battles are revealed and settled automatically within a minute or two, so
+// they sit at the top of Results ("Battle joined — settling…") until the result lands.
 const TABS = [
   ["open", "Open", { status: "open" }],
-  ["joined", "Live", { status: "joined" }],
-  ["settled", "Results", { status: "settled" }],
+  ["settled", "Results", { status: "joined,settled" }],
   ["mine", "My clashes", {}],
 ];
 

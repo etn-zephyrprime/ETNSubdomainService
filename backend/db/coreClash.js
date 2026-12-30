@@ -85,6 +85,23 @@ export async function listLeagueGameIdsJoinedBetween(from, to) {
   return (res?.rows || []).map((r) => String(r.game_id));
 }
 
+/**
+ * Lifetime CORE/CLUB burned by the game, per token (raw amounts as strings):
+ *   staked — each settled staked game's fee is split in the contract as marketing = fee / 2 (rounded down),
+ *            burn = the rest, so burn = fee − floor(fee / 2);
+ *   league — the 5% burned when each week is finalized (WeekPotPaid.burned).
+ */
+export async function getBurnTotals() {
+  const [staked, league] = await Promise.all([
+    query(
+      `SELECT token1 AS token, SUM(fee - FLOOR(fee / 2))::text AS burned, COUNT(*)::int AS games
+         FROM coreclash_games WHERE mode = 'staked' AND status = 'settled' AND fee > 0 GROUP BY token1`
+    ),
+    query("SELECT token, SUM(burned)::text AS burned, COUNT(*) FILTER (WHERE burned > 0)::int AS weeks FROM coreclash_league_pots GROUP BY token"),
+  ]);
+  return { staked: staked?.rows || [], league: league?.rows || [] };
+}
+
 export async function getGame(gameId) {
   const res = await query("SELECT * FROM coreclash_games WHERE game_id = $1", [gameId]);
   return res?.rows[0] || null;
@@ -94,8 +111,9 @@ export async function listGames({ status, mode, player, limit = 50, offset = 0 }
   const where = [];
   const params = [];
   if (status) {
-    params.push(status);
-    where.push(`status = $${params.length}`);
+    // one status, or several ("joined,settled")
+    params.push(Array.isArray(status) ? status : [status]);
+    where.push(`status = ANY($${params.length}::text[])`);
   }
   if (mode) {
     params.push(mode);

@@ -82,7 +82,7 @@ export function CreateClash({ cfg, wallet, onCreated }) {
       </div>
       <p className="muted small mode-help">
         {mode === "league"
-          ? `Pay a small entry (worth ${fmtUsd18(cfg.leagueEntryUsd)}) into this week's pot. Most wins by Sunday night (UTC) take 60% / 20% / 10% of the pot; 5% is burned.`
+          ? `Pay a small entry (worth ${fmtUsd18(cfg.leagueEntryUsd)}) into this week's pot. Most wins when the week ends (Monday 00:00 UTC) take 60% / 20% / 10% of the pot; 5% is burned.`
           : `Stake any amount; your opponent matches it in the same token. Winner takes the pot, minus a ${cfg.feeBps / 100}% fee: half is burned, half funds marketing.`}
       </p>
 

@@ -18,6 +18,8 @@ import { loadTeam, listOwnedNfts, ipfsToHttp, getMetadataFor } from "../services
 import { computeStandings, weekOf, weekStart } from "../services/coreClash/standings.js";
 import { getNftThumbnail } from "../services/coreClash/nftImages.js";
 import { leagueLabelsFor, leagueWeekNumber } from "../services/coreClash/battleLabels.js";
+import { roundBreakdown } from "../services/coreClash/battle.js";
+import { renderResultImage } from "../services/coreClash/announcements.js";
 import * as db from "../db/coreClash.js";
 import { createPrimaryNameResolver } from "./primaryNameResolver.js";
 
@@ -35,6 +37,16 @@ router.use("/coreclash", (req, res, next) => {
 function parseJson(v) {
   return typeof v === "string" ? JSON.parse(v) : v;
 }
+
+/** Adds the per-round working (damage taken, CORE left, tiebreak) the result image shows, so the site can
+ *  show the same numbers. Computed from the stored stats by the same function the image uses. */
+function withBreakdown(battle) {
+  const t1 = battle?.traits1, t2 = battle?.traits2;
+  if (!Array.isArray(t1) || !Array.isArray(t2) || t1.length < 3 || t2.length < 3) return battle;
+  return { ...battle, breakdown: [0, 1, 2].map((i) => roundBreakdown(t1[i], t2[i])) };
+}
+
+const GAME_STATUSES = new Set(["open", "joined", "settled", "cancelled"]);
 
 /** Public shape of a game row. */
 export function publicGame(row, labels = null) {
@@ -67,7 +79,7 @@ export function publicGame(row, labels = null) {
     leagueWeek: row.league_week != null ? Number(row.league_week) : null,
     leagueWeekNumber: row.league_week != null ? leagueWeekNumber(row.league_week) : null, // the week its result counted in, as players number it
     leagueWinCounted: row.league_win_counted,
-    battle: row.team1_revealed && row.battle ? parseJson(row.battle) : null,
+    battle: row.team1_revealed && row.battle ? withBreakdown(parseJson(row.battle)) : null,
     // Public on purpose: anyone may submit it (CoreClashGameV2.settle), so the frontend can offer a manual
     // "settle" fallback if the backend's own settlement is ever delayed.
     result: row.result_signature ? { winner: row.result_winner || ethers.ZeroAddress, signature: row.result_signature } : null,
@@ -238,9 +250,12 @@ router.get("/coreclash/names", async (req, res) => {
 
 router.get("/coreclash/games", async (req, res) => {
   try {
-    const { status, mode, player, limit, offset } = req.query;
+    const { mode, player, limit, offset } = req.query;
     if (player && !ethers.isAddress(String(player))) return res.status(400).json({ error: "player must be an address" });
-    const rows = await db.listGames({ status, mode, player, limit, offset });
+    // ?status=open | joined | settled | cancelled, or several comma-separated (e.g. joined,settled)
+    const statuses = req.query.status ? String(req.query.status).split(",").map((s) => s.trim()).filter(Boolean) : null;
+    if (statuses && statuses.some((s) => !GAME_STATUSES.has(s))) return res.status(400).json({ error: "Unknown status" });
+    const rows = await db.listGames({ status: statuses, mode, player, limit, offset });
     const labels = await leagueLabelsFor(rows).catch(() => null);
     res.json({ games: rows.map((r) => publicGame(r, labels)) });
   } catch (err) {
@@ -254,6 +269,66 @@ router.get("/coreclash/games/:id", async (req, res) => {
   const row = await db.getGame(id).catch(() => null);
   if (!row) return res.status(404).json({ error: "Game not found (it may still be indexing)" });
   res.json(publicGame(row, await leagueLabelsFor([row]).catch(() => null)));
+});
+
+// The battle result picture (same as the Telegram post), rendered on demand. A settled result never changes,
+// so it's cached here (a few, by game) and in browsers for a day (a day, not forever: .etn names can change).
+const RESULT_CACHE_MAX = 16;
+const resultCache = new Map(); // gameId -> Buffer
+const resultInflight = new Map();
+router.get("/coreclash/games/:id/result.png", async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 0) return res.status(400).json({ error: "Invalid game id" });
+  try {
+    let png = resultCache.get(id);
+    if (!png) {
+      if (!resultInflight.has(id)) {
+        resultInflight.set(
+          id,
+          (async () => {
+            const row = await db.getGame(id);
+            if (!row || row.status !== "settled" || row.outcome === "refund") return null;
+            const out = await renderResultImage(row);
+            resultCache.set(id, out);
+            if (resultCache.size > RESULT_CACHE_MAX) resultCache.delete(resultCache.keys().next().value);
+            return out;
+          })().finally(() => resultInflight.delete(id))
+        );
+      }
+      png = await resultInflight.get(id);
+    }
+    if (!png) return res.status(404).json({ error: "No result picture for this game" });
+    res.set("Cache-Control", "public, max-age=86400");
+    res.type("image/png").send(png);
+  } catch (err) {
+    console.error(`[CoreClash V2] result image #${id} failed:`, err.message);
+    res.set("Cache-Control", "no-store");
+    res.status(502).json({ error: "Couldn't draw the result picture" });
+  }
+});
+
+// Lifetime CORE / CLUB burned by the game (staked-game fees + the league's weekly 5%), from indexed events.
+let burnsCache = null;
+router.get("/coreclash/burns", async (req, res) => {
+  try {
+    if (!burnsCache || Date.now() - burnsCache.at > 60_000) {
+      const { staked, league } = await db.getBurnTotals();
+      const tokens = Object.values(TOKENS).map((t) => {
+        const addr = t.address.toLowerCase();
+        const s = staked.find((r) => String(r.token).toLowerCase() === addr);
+        const l = league.find((r) => String(r.token).toLowerCase() === addr);
+        const sb = BigInt(String(s?.burned || "0").split(".")[0]);
+        const lb = BigInt(String(l?.burned || "0").split(".")[0]);
+        return { token: addr, symbol: t.symbol, staked: sb.toString(), league: lb.toString(), total: (sb + lb).toString(), stakedGames: s?.games || 0, leagueWeeks: l?.weeks || 0 };
+      });
+      burnsCache = { at: Date.now(), body: { tokens, since: "2026-12-29T21:47:49Z" } };
+    }
+    res.set("Cache-Control", "public, max-age=30");
+    res.json(burnsCache.body);
+  } catch (err) {
+    console.error("[CoreClash V2] /burns failed:", err.message);
+    res.status(502).json({ error: "Couldn't load burn totals" });
+  }
 });
 
 router.get("/coreclash/players/:address/nfts", async (req, res) => {
