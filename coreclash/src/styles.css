@@ -309,3 +309,26 @@ select { font-family: var(--mono); font-size: 12px; }
 .team-picker .refreshing { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
 /* the Core Clash logo is 3:2 — when it stands in for a missing NFT image, show it whole, not cropped */
 img.logo-fallback { object-fit: contain !important; padding: 8%; background: #0f0f0f; }
+
+/* ---- full-screen loader ("Awakening the Core") ---- */
+.loading-screen { position: fixed; inset: 0; z-index: 1000; overflow: hidden; background: radial-gradient(circle at center, #123814 0%, #061006 45%, #020402 100%); transition: opacity 450ms ease, visibility 450ms; }
+.loading-screen.fading { opacity: 0; visibility: hidden; }
+.loading-glow { position: absolute; inset: 0; background: radial-gradient(circle, rgba(24, 187, 26, 0.22), transparent 55%); animation: loadingGlow 3s ease-in-out infinite; }
+.loading-scanlines { position: absolute; inset: 0; background: linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px); background-size: 100% 6px; opacity: 0.18; pointer-events: none; }
+.loading-content { position: relative; z-index: 2; min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 20px; color: var(--green); }
+.loading-logo { width: 90%; max-width: 520px; height: auto; aspect-ratio: 3 / 2; animation: logoPulse 2.4s ease-in-out infinite; filter: drop-shadow(0 0 22px rgba(24, 187, 26, 0.65)); }
+.loading-title { margin: 18px 0 8px; font-size: 16px; letter-spacing: 4px; text-transform: uppercase; opacity: 0.85; }
+.loading-tagline { font-size: 14px; color: #b9ffbf; opacity: 0.75; margin-bottom: 30px; }
+.loading-bar { position: relative; width: 70%; max-width: 420px; height: 18px; background: #071a08; border: 1px solid rgba(24, 187, 26, 0.45); border-radius: 999px; box-shadow: 0 0 14px rgba(24, 187, 26, 0.45), inset 0 0 10px rgba(0, 0, 0, 0.8); }
+.loading-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #0f8f11, #18bb1a, #7dff85); box-shadow: 0 0 18px rgba(66, 255, 90, 0.9); transition: width 50ms linear; }
+.loading-rider { position: absolute; top: -19px; height: 56px; width: auto; transform: translateX(-50%); pointer-events: none; filter: drop-shadow(0 0 10px rgba(24, 187, 26, 0.95)); animation: riderPulse 2.4s ease-in-out infinite; transition: left 50ms linear; }
+.loading-pct { margin-top: 12px; font-family: var(--mono); font-size: 13px; color: #d8ffdc; opacity: 0.75; letter-spacing: 1px; }
+.loading-slow { margin-top: 10px; min-height: 18px; font-size: 12.5px; color: #b9ffbf; opacity: 0; transition: opacity 400ms; }
+.loading-slow.on { opacity: 0.8; }
+.loading-powered { margin: 26px 0 8px; font-size: 14px; letter-spacing: 3px; text-transform: uppercase; opacity: 0.65; }
+.loading-etn { width: 230px; max-width: 58%; height: auto; filter: drop-shadow(0 0 12px rgba(255, 255, 255, 0.25)); }
+@keyframes loadingGlow { 0%, 100% { opacity: 0.55; transform: scale(1); } 50% { opacity: 1; transform: scale(1.08); } }
+@keyframes logoPulse { 0%, 100% { transform: scale(1); opacity: 0.92; } 50% { transform: scale(1.035); opacity: 1; } }
+@keyframes riderPulse { 0%, 100% { transform: translateX(-50%) scale(1); opacity: 0.92; } 50% { transform: translateX(-50%) scale(1.035); opacity: 1; } }
+@media (max-width: 720px) { .loading-title { font-size: 13px; } .loading-tagline, .loading-pct { font-size: 12px; } .loading-rider { height: 46px; top: -15px; } }
+@media (prefers-reduced-motion: reduce) { .loading-glow, .loading-logo, .loading-rider { animation: none; } }
