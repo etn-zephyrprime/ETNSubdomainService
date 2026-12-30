@@ -289,6 +289,10 @@ select { font-family: var(--mono); font-size: 12px; }
 .bottom .links a:hover { color: var(--green); text-decoration: none; }
 .pz { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
 .pz img { width: 22px; height: 22px; }
+.bottom .links .brand-link { display: inline-flex; align-items: center; gap: 6px; }
+.bottom .links .brand-link img { height: 18px; width: auto; aspect-ratio: 198 / 128; filter: drop-shadow(0 0 6px rgba(0, 150, 255, 0.45)); }
+.bottom .links .argus-eye { color: var(--green); filter: drop-shadow(0 0 5px var(--green-glow)); }
+.bottom .burn-cards { width: 100%; margin: 6px 0 4px; }
 
 /* ---- league: past winners ---- */
 .past-winners { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 12px; }
