@@ -307,7 +307,16 @@ router.get("/coreclash/games/:id/result.png", async (req, res) => {
   }
 });
 
-// Lifetime CORE / CLUB burned by the game (staked-game fees + the league's weekly 5%), from indexed events.
+// Lifetime CORE / CLUB burned by the game (staked-game fees + the league's weekly 5%), from indexed events,
+// plus what the ORIGINAL game contract burned before the relaunch.
+//
+// The original CoreClashTradingCardGame (0xBB9ec09EAB6D680E2A6c4794C34A9B3C0208fce2) burned CORE by sending
+// it to the zero address in settleGame: 94 burns, 25 Jan – 10 Aug 2026, 294.7 CORE exactly (summed from
+// its CORE transfers to 0x0/0xdead on Blockscout, checked 31 Dec 2026). It's retired and holds no tokens,
+// so the figure is final — a constant, not a live lookup. It never burned CLUB.
+const LEGACY_BURNED = {
+  "0x309b916b3a90cb3e071697ea9680e9217a30066f": { amount: 294_700000000000000000n, contract: "0xbb9ec09eab6d680e2a6c4794c34a9b3c0208fce2" },
+};
 let burnsCache = null;
 router.get("/coreclash/burns", async (req, res) => {
   try {
@@ -319,7 +328,17 @@ router.get("/coreclash/burns", async (req, res) => {
         const l = league.find((r) => String(r.token).toLowerCase() === addr);
         const sb = BigInt(String(s?.burned || "0").split(".")[0]);
         const lb = BigInt(String(l?.burned || "0").split(".")[0]);
-        return { token: addr, symbol: t.symbol, staked: sb.toString(), league: lb.toString(), total: (sb + lb).toString(), stakedGames: s?.games || 0, leagueWeeks: l?.weeks || 0 };
+        const legacy = LEGACY_BURNED[addr]?.amount || 0n;
+        return {
+          token: addr,
+          symbol: t.symbol,
+          staked: sb.toString(),
+          league: lb.toString(),
+          legacy: legacy.toString(), // burned by the original game contract
+          total: (sb + lb + legacy).toString(),
+          stakedGames: s?.games || 0,
+          leagueWeeks: l?.weeks || 0,
+        };
       });
       burnsCache = { at: Date.now(), body: { tokens, since: "2026-12-29T21:47:49Z" } };
     }
