@@ -9,6 +9,7 @@
 // would be noise, so they're gone. A player 1 who never revealed shows up as a forfeit result instead.
 import { ethers } from "ethers";
 import { sendCoreClashMessage, sendCoreClashPhoto, escapeHtml, coreClashBotConfigured } from "../../utils/coreClashTelegram.js";
+import { roundBreakdown } from "./battle.js";
 import { renderBattleCard, renderCreatedCard, renderJoinedCard, renderStandingsCard, renderFinalCard, roundScore } from "./battleCard.js";
 import { weekStart } from "./standings.js";
 import { leagueLabelFor, battleTag, leagueWeekNumber } from "./battleLabels.js";
@@ -133,6 +134,25 @@ async function teamForCard(team) {
   });
 }
 
+/** Round-by-round stats for the result card (player 1 = left). Empty when the battle has no rounds
+ *  (e.g. a forfeit decided by a broken team rule, or player 1 never revealing). */
+function roundsForCard(battle, leftNfts, rightNfts) {
+  const t1 = battle?.traits1, t2 = battle?.traits2;
+  if (!Array.isArray(t1) || !Array.isArray(t2) || t1.length < 3 || t2.length < 3) return {};
+  const sideOf = (w) => (w === "player1" ? "left" : w === "player2" ? "right" : "tie");
+  const rounds = [0, 1, 2].map((i) => {
+    const b = roundBreakdown(t1[i], t2[i]);
+    const name = (team, nfts) => nfts?.[i]?.name || battle?.[team]?.[i]?.name || `#${battle?.[team]?.[i]?.tokenId ?? "?"}`;
+    return {
+      left: { name: name("team1", leftNfts), traits: t1[i], coreLeft: b.p1.coreLeft, damage: b.p1.damage },
+      right: { name: name("team2", rightNfts), traits: t2[i], coreLeft: b.p2.coreLeft, damage: b.p2.damage },
+      winner: sideOf(b.winner),
+      tiebreak: b.tiebreak,
+    };
+  });
+  return { rounds, bonus: { left: battle.factionBonus?.player1 || null, right: battle.factionBonus?.player2 || null } };
+}
+
 function parseTeam(t) {
   if (!t) return null;
   return typeof t === "string" ? JSON.parse(t) : t;
@@ -178,6 +198,7 @@ export async function announceSettled(game) {
       winner: winnerSide,
       score: roundScore(battle),
       forfeit: game.outcome === "forfeit" ? (winnerSide === "left" ? "right" : "left") : null,
+      ...roundsForCard(battle, leftNfts, rightNfts),
     });
   }, `core-clash-${game.game_id}.png`);
 }

@@ -317,3 +317,33 @@ test("league battle names: Week 1 = launch week (28 Dec 2026), named by join wee
   assert.equal(battleName({ id: 4, mode: "league", joinedAt: "x", leagueLabel: { week: 2, battle: 1 } }), "Wk2 Battle 1");
   assert.equal(battleName({ id: 3, mode: "staked" }), "#3");
 });
+
+test("round breakdown: matches the battle engine's round results, with damage and core left", async () => {
+  const { roundBreakdown, getRoundResult } = await import("../services/coreClash/battle.js");
+  // [Attack, Defense, Vitality, Agility, CORE]
+  const b = roundBreakdown([53, 30, 22, 17, 40], [40, 35, 28, 20, 45]);
+  assert.deepEqual([b.p1.damage, b.p1.coreLeft, b.p2.damage, b.p2.coreLeft], [8, 32, 7, 38]);
+  assert.equal(b.winner, "player2");
+  assert.equal(b.tiebreak, false);
+  // equal core left -> decided on total stats
+  const t = roundBreakdown([10, 50, 50, 10, 20], [12, 50, 50, 10, 20]);
+  assert.equal(t.tiebreak, true);
+  assert.equal(t.winner, "player2");
+  // randomised agreement with getRoundResult
+  for (let i = 0; i < 500; i++) {
+    const r = () => Array.from({ length: 5 }, () => Math.floor(Math.random() * 60));
+    const a = r(), c = r();
+    const g = getRoundResult(a, c);
+    const d = roundBreakdown(a, c);
+    assert.equal(d.winner, g.p1_wins ? "player1" : g.p2_wins ? "player2" : "tie");
+    assert.equal(d.diff, d.p1.coreLeft - d.p2.coreLeft);
+  }
+});
+
+test("battle card: grows to show round-by-round stats", async () => {
+  const { ROUNDS_H } = await import("../services/coreClash/battleCard.js");
+  const side = { name: "A", traits: [1, 2, 3, 4, 5], coreLeft: 5, damage: 0 };
+  const rounds = [0, 1, 2].map(() => ({ left: side, right: side, winner: "tie", tiebreak: true }));
+  const png = await renderBattleCard({ title: "T", left: { name: "a", nfts: null }, right: { name: "b", nfts: null }, winner: "tie", rounds, bonus: { left: "KIN", right: null } });
+  assert.equal(png.readUInt32BE(20), CARD_H + ROUNDS_H);
+});
