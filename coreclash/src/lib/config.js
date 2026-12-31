@@ -25,4 +25,5 @@ export const LINKS = {
   x: "https://x.com/PlanetZephyros",
   nameService: "https://nameservice.planetzephyros.xyz",
   dashboard: "https://dashboard.planetzephyros.xyz",
+  horkos: "https://horkos.planetzephyros.xyz",
 };

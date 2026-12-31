@@ -202,6 +202,9 @@ export default function App() {
           <a className="brand-link" href={LINKS.dashboard} target="_blank" rel="noreferrer">
             <ArgusEye /> Argus
           </a>
+          <a className="brand-link" href={LINKS.horkos} target="_blank" rel="noreferrer">
+            <img className="horkos-logo" src="/img/HorkosLogo.svg" alt="" /> Horkos
+          </a>
           {cfg && (
             <a href={`${EXPLORER_BASE_URL}/address/${cfg.gameAddress}`} target="_blank" rel="noreferrer">
               Game contract
