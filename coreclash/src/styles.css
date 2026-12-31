@@ -197,8 +197,8 @@ select { font-family: var(--mono); font-size: 12px; }
 .stats { display: flex; flex-wrap: wrap; gap: 3px 8px; justify-content: center; font-family: var(--mono); font-size: 11px; }
 .stats b { color: var(--muted); font-weight: 700; }
 .stats-compact { font-size: 9.5px; gap: 1px 5px; }
-.banner-row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
-.banner-row img { height: 64px; border-radius: 4px; border: 1px solid var(--border); opacity: 0.9; }
+.banner-row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; align-items: center; }
+.banner-row img { display: block; max-width: 100%; max-height: 64px; border-radius: 4px; border: 1px solid var(--border); opacity: 0.9; }
 
 /* ---- games ---- */
 .games { display: flex; flex-direction: column; gap: 10px; }
@@ -291,6 +291,7 @@ select { font-family: var(--mono); font-size: 12px; }
 .pz img { width: 22px; height: 22px; }
 .bottom .links .brand-link { display: inline-flex; align-items: center; gap: 6px; }
 .bottom .links .brand-link img { height: 18px; width: auto; aspect-ratio: 198 / 128; filter: drop-shadow(0 0 6px rgba(0, 150, 255, 0.45)); }
+.bottom .links .brand-link .horkos-logo { aspect-ratio: 364 / 384; filter: drop-shadow(0 0 5px var(--green-glow)); }
 .bottom .links .argus-eye { color: var(--green); filter: drop-shadow(0 0 5px var(--green-glow)); }
 .bottom .burn-cards { width: 100%; margin: 6px 0 4px; }
 

@@ -6,7 +6,7 @@ const TELEGRAM_URL = "https://t.me/PlanetZephyros";
 const X_URL = "https://x.com/ETNSubdomain";
 
 // Laid out like the Core Clash footer: one row of logo links shared with the main site's Footer.jsx
-// (components/EcosystemLinks.jsx — Planet Zephyros, Telegram, X, ETN Subdomain Service, Core Clash),
+// (components/EcosystemLinks.jsx — Planet Zephyros, Telegram, X, ETN Subdomain Service, Core Clash, Horkos),
 // then "How Argus works" and the Terms & Conditions. Unlike the main site's version, the
 // Terms & Conditions are written from scratch — the main site's version is entirely about name
 //     registration ("All registrations are final...", "Renewal reminders are your

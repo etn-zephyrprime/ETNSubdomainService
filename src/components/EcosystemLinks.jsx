@@ -2,16 +2,18 @@ import React, { useState } from "react";
 import { PlanetZephyrosLogo, CoreClashLogo } from "../../backend/assets/media.js";
 
 // The Planet Zephyros link row, laid out like the Core Clash footer (coreclash/src/App.jsx): Planet
-// Zephyros mark, then small uppercase text links, the three apps each with their own logo. Shared
+// Zephyros mark, then small uppercase text links, the other apps each with their own logo. Shared
 // by ETN Subdomain Service (components/Footer.jsx) and Argus (dashboard/components/DashboardFooter.jsx);
 // each passes `self` so it doesn't link to itself, and its own accent for the hover colour.
 //   ETN Subdomain Service — the globe from TransparentSubdomainLogo.png (public/SubdomainLogo.png, 198x128)
 //   Argus — the green Lucide eye from the Argus header
 //   Core Clash — its logo
+//   Horkos — the shield H (public/HorkosLogo.svg, from the Horkos repo's brand/ folder)
 const APPS = {
   subdomain: { label: "ETN Subdomain Service", url: "https://nameservice.planetzephyros.xyz" },
   argus: { label: "Argus", url: "https://dashboard.planetzephyros.xyz" },
   coreclash: { label: "Core Clash", url: "https://coreclash.planetzephyros.xyz" },
+  horkos: { label: "Horkos", url: "https://horkos.planetzephyros.xyz" },
 };
 
 function ArgusEye() {
@@ -27,6 +29,8 @@ function AppIcon({ app }) {
   if (app === "argus") return <ArgusEye />;
   if (app === "subdomain")
     return <img src="/SubdomainLogo.png" alt="" style={{ height: 18, width: "auto", aspectRatio: "198 / 128", filter: "drop-shadow(0 0 6px rgba(0,150,255,0.45))" }} />;
+  if (app === "horkos")
+    return <img src="/HorkosLogo.svg" alt="" style={{ height: 18, width: "auto", aspectRatio: "364 / 384", filter: "drop-shadow(0 0 5px rgba(24,187,26,0.35))" }} />;
   return <img src={CoreClashLogo} alt="" style={{ height: 20, width: "auto", objectFit: "contain" }} />;
 }
 
