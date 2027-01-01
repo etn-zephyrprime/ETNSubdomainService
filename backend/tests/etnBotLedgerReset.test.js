@@ -120,3 +120,33 @@ test("history trim keeps the real-gain line identical (anchor + the rows flows a
   assert.deepEqual(a, b);
   assert.equal(planHistoryTrim(rows, flows, null, NOW - 3 * DAY).drop.length, 0, "no saved start balance: nothing dropped");
 });
+
+test("closing off buy-first lots: their ETN joins the inventory, ETN accumulated, mark-to-market and the reconcile don't move", async () => {
+  const { closeBuyFirstLots } = await import("../services/etnBotLedgerReset.js");
+  const { totalAccruedEtn } = await import("../services/etnAccumulatorStrategy.js");
+  const s = books();
+  s.cu.lots.push({ id: 26, kind: undefined, stable: "USDC", usd: 45, etn: 29222, openedAt: ago(57) });
+  const inv = botEtnInventory(s);
+  const acc = totalAccruedEtn(s);
+  const held = (x) => x.cu.lots.filter((l) => l.kind !== "sellFirst").reduce((a, l) => a + l.etn, 0);
+  const mtm = (x) => summarize(x, {}, 0, { heldEtn: held(x) }).etnEquivalentNow;
+  const m = mtm(s);
+  const rec = { USDT: booked(s, "USDT"), USDC: booked(s, "USDC") };
+  closeBuyFirstLots(s, [22, 26], { at: ago(0), needNow: { 22: 58644 } });
+  assert.equal(botEtnInventory(s), inv + 40000 + 29222);
+  assert.equal(totalAccruedEtn(s), acc, "no gain booked");
+  assert.equal(mtm(s), m, "mark-to-market unchanged");
+  assert.deepEqual({ USDT: booked(s, "USDT"), USDC: booked(s, "USDC") }, rec);
+  assert.ok(!s.cu.lots.some((l) => l.id === 22 || l.id === 26));
+  assert.equal(s.cu.lots.filter((l) => l.kind === "sellFirst").length, 2, "sell-first lots untouched");
+  assert.equal(s.writeOffs.filter((w) => w.kind === "buyFirst").length, 2);
+});
+
+test("closing off refuses anything that isn't an open buy-first lot, changing nothing", async () => {
+  const { closeBuyFirstLots } = await import("../services/etnBotLedgerReset.js");
+  const s = books();
+  const copy = structuredClone(s);
+  assert.throws(() => closeBuyFirstLots(s, [22, 25]), /#25/); // 25 is sell-first
+  assert.throws(() => closeBuyFirstLots(s, [99]), /#99/);
+  assert.deepEqual(s, copy);
+});
