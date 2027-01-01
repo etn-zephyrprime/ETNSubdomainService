@@ -68,13 +68,17 @@ export const activeRun = (state) => (state?.manualBuys?.runs || []).find((r) => 
  *   ETN   bought and not yet withdrawn (in Trade, or moved to Main for the withdrawal)
  */
 export function manualBuyReserve(state) {
-  const out = { USDC: 0, USDT: 0, ETN: 0 };
+  // ETN: bought, still in Trade. ETNMain: moved to Main for the withdrawal — it's
+  // taken off Main ONLY, so the round trip never sweeps it back to Trade.
+  const out = { USDC: 0, USDT: 0, ETN: 0, ETNMain: 0 };
   for (const r of (state?.manualBuys?.runs || []).filter((x) => x.status !== "done")) {
     const bridged = r.bridge?.mined ? r.bridge.amountUsd : 0;
     if (bridged && !r.convert?.done) out.USDC += bridged;
     if (r.convert?.done) out.USDT += Math.max(0, (r.convert.usdtGot || 0) - (r.buy1?.spentUsd || 0) - (r.buy2?.spentUsd || 0));
     const w = r.withdraw?.status;
-    if (!(w === "requested" || w === "done")) out.ETN += (r.buy1?.etn || 0) + (r.buy2?.etn || 0);
+    const bought = (r.buy1?.etn || 0) + (r.buy2?.etn || 0);
+    if (w === "requesting" || w === "manual") out.ETNMain += bought;
+    else if (!(w === "requested" || w === "done")) out.ETN += bought;
   }
   return out;
 }
@@ -103,6 +107,9 @@ export function lessManualBuyReserve(accounts, reserve) {
   take("USDC", ["main", "trade"]);
   take("USDT", ["trade", "main"]);
   take("ETN", ["trade", "main"]);
+  // The withdrawal's ETN, in Main: off Main only (never spilling into Trade, which is the bot's).
+  const inMain = reserve.ETNMain || 0;
+  if (out.main && "ETN" in out.main && inMain > 0) out.main.ETN -= Math.min(inMain, Math.max(0, out.main.ETN || 0));
   return out;
 }
 
@@ -267,7 +274,7 @@ export async function runManualBuy(ctx) {
 export function summary(run) {
   const etn = (run.buy1.etn || 0) + (run.buy2.etn || 0);
   const spent = (run.buy1.spentUsd || 0) + (run.buy2.spentUsd || 0);
-  return `bought ${Math.round(etn).toLocaleString("en-US")} ETN for $${spent.toFixed(2)} (avg ${(spent / Math.max(etn, 1e-9)).toPrecision(4)} incl. fee)${run.withdraw?.amount ? `; withdrew ${Math.round(run.withdraw.amount).toLocaleString("en-US")} ETN to ${run.to} (fee ${run.withdraw.fee} ETN)` : ""}${run.unspentUsd > 0 ? `; $${run.unspentUsd.toFixed(2)} not spent (price cap)` : ""}`;
+  return `bought ${Math.round(etn).toLocaleString("en-US")} ETN for $${spent.toFixed(2)} (avg ${(spent / Math.max(etn, 1e-9)).toPrecision(4)} incl. fee)${run.withdraw?.amount ? (run.withdraw.status === "requested" || run.withdraw.status === "done" ? `; withdrew ${Math.round(run.withdraw.amount).toLocaleString("en-US")} ETN to ${run.to} (fee ${run.withdraw.fee} ETN)` : `; NOT withdrawn yet: ${Math.round(run.withdraw.amount).toLocaleString("en-US")} ETN to go to ${run.to}`) : ""}${run.unspentUsd > 0 ? `; $${run.unspentUsd.toFixed(2)} not spent (price cap)` : ""}`;
 }
 
 async function buyStep(ctx, run, key, cfg, log, save) {
@@ -536,8 +543,9 @@ async function withdrawStep(ctx, run, cfg, log, save) {
     }
   }
   if (w.status === "manual") {
-    const found = (await ctx.kc.withdrawals("ETN", Date.parse(w.at) - 120000)).find((x) => x.address.toLowerCase() === run.to.toLowerCase() && x.amount >= w.amount * 0.9);
-    if (!found) throw new StopRun(`waiting for the manual withdrawal of ${w.amount} ETN from KuCoin's Main account to ${run.to} (ETN-EVM) — re-run once it's sent`);
+    // ONE withdrawal (each costs KuCoin's ~308 ETN fee): wait for it rather than accept part-withdrawals.
+    const found = (await ctx.kc.withdrawals("ETN", Date.parse(w.at) - 120000)).find((x) => x.address.toLowerCase() === run.to.toLowerCase() && x.amount >= w.amount * 0.9 && !/fail|cancel|reject/i.test(x.status || ""));
+    if (!found) throw new StopRun(`waiting for the manual withdrawal of the ETN in KuCoin's Main account (~${w.amount} ETN) to ${run.to} (ETN-EVM), in one go — if KuCoin caps it, wait until it allows the full amount; the bot leaves that ETN alone meanwhile. Re-run once it's sent`);
     w.id = found.id;
     w.status = "requested";
     await save();

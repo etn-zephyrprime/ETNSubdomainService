@@ -311,7 +311,7 @@ test("no withdraw permission: the ETN is left in Main with instructions, and a r
   assert.match(first.r.message, /by hand/);
   const run = first.state.manualBuys.runs[0];
   assert.ok(w.main.ETN >= run.withdraw.amount + 308);
-  assert.equal(manualBuyReserve(first.state).ETN, bought(run), "still held from the bot");
+  assert.equal(manualBuyReserve(first.state).ETNMain, bought(run), "still held from the bot, in Main");
   const again = await runWithCrashes(w, first.state);
   assert.equal(again.r.status, "stopped");
   w.withdrawals.push({ id: "manual1", address: TO, amount: run.withdraw.amount, status: "SUCCESS" });
@@ -322,12 +322,12 @@ test("no withdraw permission: the ETN is left in Main with instructions, and a r
 test("manualBuyReserve + lessManualBuyReserve: the bot never sees a run's KuCoin funds", () => {
   const s = books();
   s.manualBuys.runs.push({ ...newRun({ id: "x", usd: 250, to: TO, maxPrice: 1, startKucoinUsdt: 100, at: "" }), buy1: { etn: 90000, spentUsd: 99, done: true }, bridge: { mined: true, amountUsd: 250 } });
-  assert.deepEqual(manualBuyReserve(s), { USDC: 250, USDT: 0, ETN: 90000 });
+  assert.deepEqual(manualBuyReserve(s), { USDC: 250, USDT: 0, ETN: 90000, ETNMain: 0 });
   const seen = lessManualBuyReserve({ trade: { USDT: 1, USDC: 0, ETN: 95000 }, main: { USDT: 0, USDC: 250, ETN: 0 } }, manualBuyReserve(s));
   assert.equal(seen.main.USDC, 0); // not swept or converted as a round trip's
   assert.equal(seen.trade.ETN, 5000); // not swept, hedged or withdrawn
   s.manualBuys.runs[0].status = "done";
-  assert.deepEqual(manualBuyReserve(s), { USDC: 0, USDT: 0, ETN: 0 });
+  assert.deepEqual(manualBuyReserve(s), { USDC: 0, USDT: 0, ETN: 0, ETNMain: 0 });
   const tradeOnly = lessManualBuyReserve({ trade: { USDT: 10, ETN: 100 } }, { USDC: 5, USDT: 50, ETN: 30 });
   assert.deepEqual(tradeOnly.trade, { USDT: 0, ETN: 70 });
 });
@@ -384,4 +384,25 @@ test("a signed bridge whose nonce another transaction used is known never to hav
   assert.equal(w.calls.broadcast, 1);
   assert.equal(state.manualBuys.runs[0].bridge.nonce, 7);
   assert.equal(w.walletUsdc, 250);
+});
+
+test("withdrawal stage: the run's ETN in Main is hidden from Main only — the round trip can't sweep it, the bot's Trade ETN is untouched", () => {
+  // the live case on 2027-01-01: 321,311 bought and moved to Main; 755 of it already swept back to Trade
+  const s = books();
+  s.manualBuys.runs.push({ ...newRun({ id: "myctmybt", usd: 250, to: TO, maxPrice: 0.00079, at: "" }), buy1: { etn: 133356, spentUsd: 103.02, done: true }, buy2: { etn: 187955, spentUsd: 146.25, done: true }, withdraw: { status: "manual", amount: 321002, fee: 308.13 } });
+  const seen = lessManualBuyReserve({ trade: { USDT: 103.73, USDC: 0.0066, ETN: 106510 }, main: { USDT: 0, USDC: 0, ETN: 320556 } }, manualBuyReserve(s));
+  assert.equal(seen.main.ETN, 0, "nothing in Main for the round trip to sweep");
+  assert.equal(seen.trade.ETN, 106510, "the bot's own Trade ETN is what it sees");
+  // the old ordering (trade first) left 105,755 of the run's ETN visible in Main
+  assert.ok(seen.main.ETN < 100);
+});
+
+test("the summary never says 'withdrew' before the withdrawal is sent", async () => {
+  const w = world({ noPerm: true });
+  const s = books();
+  startRun(s, w);
+  const { state } = await runWithCrashes(w, s);
+  const { summary } = await import("../services/etnManualBuy.js");
+  assert.match(summary(state.manualBuys.runs[0]), /NOT withdrawn yet/);
+  assert.doesNotMatch(summary(state.manualBuys.runs[0]), /withdrew/);
 });
