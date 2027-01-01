@@ -95,7 +95,8 @@ test("total ETN out: every open sale counted once, across strategies", () => {
   };
   const out = totalEtnOut(state);
   assert.equal(out.totalEtn, 45000);
-  assert.deepEqual(out.parts, { ladder: 10000, sellFirst: 20000, gapLeg: 5000, hedgeLeg: 7000, pending: 3000 });
+  assert.deepEqual(out.parts, { ladder: 10000, sellFirst: 20000, gapLeg: 5000, hedgeLeg: 7000, horkosLeg: 0, pending: 3000 });
+  assert.equal(totalEtnOut({ ...state, horkosLeg: { etnOutstanding: 2500 } }).totalEtn, 47500); // a Horkos fill between its steps
   assert.equal(totalEtnOut({ ...state, hedgeLeg: { dir: "buyOnEs", esEtn: 7000 }, pending: { kind: "cuBuyBack", amountIn: 44 } }).totalEtn, 35000);
   assert.equal(totalEtnOutRoom(state, 50000), 5000);
   assert.equal(totalEtnOutRoom(state, 0), Infinity); // unset = off
