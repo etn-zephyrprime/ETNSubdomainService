@@ -29,6 +29,8 @@
 //     failed trades in a row pause the bot until the next restart.
 import { ethers } from "ethers";
 import { createRpcProvider } from "./rpcProvider.js";
+import { BRIDGE, sendBridge } from "./etnKucoinBridge.js";
+import { manualBuyReserve, lessManualBuyReserve, manualBridgeUnbooked } from "../services/etnManualBuy.js";
 import os from "os";
 import { getBotState, setBotState, botStateConfigured, claimBotLease, releaseBotLease } from "../state/etnAccumulatorBotState.js";
 import { getNotisLinkedChatId, sendNotisDirectMessage } from "./notisLinkRouter.js";
@@ -45,9 +47,9 @@ import { kucoinConfigured, getTradeBalances, getSymbolRules, floorToIncrement, m
 import { CATCHUP_DEFAULTS, freshCatchupBook, kucoinMid, lagsPct, decideCatchupBuy, decideCatchupClose, decideCatchupSell, decideCatchupBuyBack, decideCatchupStaleBuyBack, applyCatchupBuy, applyCatchupClose, applyCatchupSell, applyCatchupBuyBack, applyCatchupFunding, splitDeposit, openSellUsd, openSellEtn, SELL_SIZING_DEFAULTS, parseLagTiers } from "../services/etnCatchupStrategy.js";
 import { TRIANGLE_DEFAULTS, TRIANGLE_ROUTES, TRIANGLE_POOLS, TRIANGLE_FEE, prescreenEdgePct, routeEdges, decideTriangle, triangleMinOut, freshTriangleBook, applyTriangleTrade } from "../services/etnTriangleStrategy.js";
 
-const WETN = "0x138DAFbDA0CCB3d8E39C19edb0510Fc31b7C1c77";
-const SWAP_ROUTER = "0x5A3AB7e9f405250B36e7e0a4654c1052EADC1F07"; // ElectroSwap SwapRouter02 (V3)
-const QUOTER = process.env.ELECTROSWAP_V3_QUOTER_ADDRESS || "0xba3CAfCc197E71b9d114E515E75c037dA09A6312";
+export const WETN = "0x138DAFbDA0CCB3d8E39C19edb0510Fc31b7C1c77";
+export const SWAP_ROUTER = "0x5A3AB7e9f405250B36e7e0a4654c1052EADC1F07"; // ElectroSwap SwapRouter02 (V3)
+export const QUOTER = process.env.ELECTROSWAP_V3_QUOTER_ADDRESS || "0xba3CAfCc197E71b9d114E515E75c037dA09A6312";
 const ADDRESS_THIS = "0x0000000000000000000000000000000000000002"; // SwapRouter02's "keep it in the router" recipient
 
 // WETN is token0 in both (read live 2026-10-23).
@@ -390,6 +392,11 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
     const p = POOLS[stable];
     return Number(ethers.formatEther(await quote(provider, p.token, WETN, p.fee, ethers.parseUnits(floorTo(usd, p.decimals), p.decimals))));
   };
+
+  // KuCoin funds an open manual buy (scripts/buyEtnOnKucoin.js) holds are never the bot's: every KuCoin
+  // balance read below has them taken out first (services/etnManualBuy.js manualBuyReserve).
+  const kcLessManual = (state, accounts) => lessManualBuyReserve(accounts, manualBuyReserve(state));
+  const venueLessManual = (state, venue, bal) => (venue === "kucoin" && bal ? kcLessManual(state, { trade: bal }).trade : bal);
 
   /** Marks a pre-send simulation that reverted, so it's told apart from a real failure. */
   const simulated = (p) =>
@@ -856,7 +863,7 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
     for (const venue of ["htx", "kucoin"]) {
       const v = VENUES[venue];
       if (!v.configured() || isOff(sweepOff, venue, `the ${v.name} sweep`)) continue;
-      const have = (await v.balances().catch(() => null))?.ETN;
+      const have = venueLessManual(state, venue, await v.balances().catch(() => null))?.ETN;
       if (!(have > 0)) continue;
       // Nothing over the float: done, without looking up the withdrawal rules (a public call that can time out).
       if (!sweepAmount(have, cfg.sweep[venue], 0)) continue;
@@ -1062,7 +1069,8 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
     if (!ur.pending && !isOff(refillOff, "usdt", "the KuCoin USDT refill") && kucoinConfigured()) {
       const chain = cfg.refill.usdtHtxChain;
       const rules = await htxWithdrawRules("USDT", chain);
-      const [trade, main] = await Promise.all([getBalances("trade"), getBalances("main")]);
+      const [tradeRaw, mainRaw] = await Promise.all([getBalances("trade"), getBalances("main")]);
+      const { trade, main } = kcLessManual(state, { trade: tradeRaw, main: mainRaw });
       const amount = rules.enabled ? decideUsdtRefill({ kucoinUsdt: trade.USDT + main.USDT, htxUsdt: htx.USDT, fee: rules.fee, withdrawMin: rules.min }, cfg.refill) : 0;
       if (amount) {
         // Via the bot wallet (bscUsdt): HTX pays the wallet here, and the wallet pays KuCoin once it's arrived.
@@ -1180,7 +1188,8 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
     if (!wallet || !kucoinConfigured()) return false;
     if (cfg.cexSweep && !(sweepOff.get("kucoin")?.until > Date.now())) return false; // the sweep handles it
     const prev = state.kucoinWithdrawAlert || null;
-    const [trade, main, rules] = await Promise.all([getTradeBalances(), getBalances("main"), getWithdrawRules("ETN", "etnevm")]);
+    const [tradeRaw, mainRaw, rules] = await Promise.all([getTradeBalances(), getBalances("main"), getWithdrawRules("ETN", "etnevm")]);
+    const { trade, main } = kcLessManual(state, { trade: tradeRaw, main: mainRaw });
     const have = (trade.ETN || 0) + (main.ETN || 0);
     const amount = Math.floor(sweepAmount(have, cfg.sweep.kucoin, rules.min) / 100) * 100;
     if (!amount) {
@@ -1206,8 +1215,7 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
   // Hyperlane warp routes on Electroneum (see utils/hyperlaneBridge.js): USDC -> Base (domain 8453, the
   // cheapest, ~64 ETN), USDT -> Ethereum (domain 1, its only route, ~391 ETN). Both release the native
   // token there — the exact contracts KuCoin credits — straight into KuCoin's deposit address.
-  const HYP_ABI = ["function transferRemote(uint32 _destination, bytes32 _recipient, uint256 _amountOrId) payable returns (bytes32)", "function quoteGasPayment(uint32) view returns (uint256)"];
-  const BRIDGE = { USDC: { domain: 8453, chain: "base" }, USDT: { domain: 1, chain: "eth" } };
+  // (contract calls in utils/etnKucoinBridge.js, shared with scripts/buyEtnOnKucoin.js)
 
   /** One round-trip transfer if one is due (decideRebalance). Returns true when it moved something. Every
    * fee is added to the live hedge book's costs, so its net result stays honest. The bot only ever
@@ -1218,7 +1226,8 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
     hb.inTransit = hb.inTransit || [];
     hb.costsEtn = hb.costsEtn || 0;
     hb.costsUsd = hb.costsUsd || 0;
-    const [trade, main] = await Promise.all([getBalances("trade"), getBalances("main")]);
+    const [tradeRaw, mainRaw] = await Promise.all([getBalances("trade"), getBalances("main")]);
+    const { trade, main } = kcLessManual(state, { trade: tradeRaw, main: mainRaw });
     // USDT the refill (refillCex) withdrew from HTX lands in Main too — it's the arbitrage's, not the hedges'.
     main.USDT = Math.max(0, main.USDT - (state.cexRefill?.usdt?.pending?.usd || 0));
     const walletEtn = Number(ethers.formatEther(await provider.getBalance(wallet.address))) - cfg.gasReserveEtn - 1000;
@@ -1275,9 +1284,7 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
         const route = BRIDGE[cur];
         const dep = await getDepositAddress(cur, route.chain);
         if (!dep?.address) throw new Error(`no KuCoin ${cur} deposit address on ${route.chain} — create one on KuCoin's Deposit page first`);
-        const token = new ethers.Contract(POOLS[cur].token, HYP_ABI, wallet);
-        const fee = await token.quoteGasPayment(route.domain);
-        const tx = await token.transferRemote(route.domain, ethers.zeroPadValue(dep.address, 32), ethers.parseUnits(floorTo(a.amount, 6), 6), { value: fee });
+        const { tx, fee } = await sendBridge(wallet, { currency: cur, amountUsd: a.amount, depositAddress: dep.address });
         await tx.wait();
         hb.stables[cur] = (hb.stables[cur] || 0) - a.amount;
         hb.inTransit.push({ currency: cur, usd: a.amount, tx: tx.hash, at });
@@ -1378,7 +1385,7 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
       if (!VENUES[v].configured()) continue;
       const st = await VENUES[v].status().catch(() => null);
       if (!st?.trading || nowMs() - books[v].ts > ARB_DEFAULTS.maxBookAgeMs) continue;
-      usable[v] = await VENUES[v].balances().catch(() => null);
+      usable[v] = venueLessManual(state, v, await VENUES[v].balances().catch(() => null));
     }
     // Plus, per venue, the largest hedge the balances allow (the fixed sizes are often just out of reach):
     // a sell on ElectroSwap is limited by the venue's USDT (it buys the ETN back there), a buy by the
@@ -1531,7 +1538,7 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
     if (!cfg.arbLive || state.arbLeg || !VENUES[plan.buyVenue].configured() || !VENUES[plan.sellVenue].configured()) return false;
 
     const balances = {};
-    for (const v of [plan.buyVenue, plan.sellVenue]) balances[v] = await VENUES[v].balances();
+    for (const v of [plan.buyVenue, plan.sellVenue]) balances[v] = venueLessManual(state, v, await VENUES[v].balances());
     const fails = arbChecks({ plan, books, nowMs: nowMs(), status, balances, book: ab, paused: ab.paused }, cfg.arb);
     if (fails.length) {
       if (ab.lastBlockedKey !== key) {
@@ -1821,7 +1828,7 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
 
       // USDT/USDC you send to the wallet joins the gap book (live only; see reconcileGapStables). Not while a
       // book rebalance is in flight: its USDC would look like a top-up and then be booked twice.
-      if ((cfg.gapEnabled || cfg.cuEnabled || cfg.hedgeLive) && cfg.mode === "live" && wallet && !state.gapRebalancePending) await reconcileGapStables(state, mids);
+      if ((cfg.gapEnabled || cfg.cuEnabled || cfg.hedgeLive) && cfg.mode === "live" && wallet && !state.gapRebalancePending && !manualBridgeUnbooked(state)) await reconcileGapStables(state, mids);
 
       const quotes = await gatherQuotes(provider, state, cfg.clipEtn);
       if (wallet) {

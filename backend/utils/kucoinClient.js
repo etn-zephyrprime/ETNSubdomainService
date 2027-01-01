@@ -156,6 +156,25 @@ export async function getWithdrawals(currency, startAt) {
   return (data?.items || []).map((w) => ({ id: String(w.id), address: String(w.address || ""), amount: Number(w.amount), fee: Number(w.fee || 0), createdAt: Number(w.createdAt) }));
 }
 
+/** Withdrawals of a currency since `startAt` in ANY state (processing ones included — a maintenance script
+ * looks a request up here before ever sending it again): [{ id, address, amount, fee, status, createdAt }]. */
+export async function getWithdrawalsAnyStatus(currency, startAt) {
+  const data = await request("GET", `/api/v1/withdrawals?currency=${currency}&startAt=${Math.floor(startAt)}&pageSize=100`);
+  return (data?.items || []).map((w) => ({ id: String(w.id), address: String(w.address || ""), amount: Number(w.amount), fee: Number(w.fee || 0), status: String(w.status || ""), createdAt: Number(w.createdAt) }));
+}
+
+/** Deposits of a currency since `startAt` (ms): [{ id, amount, status, walletTxId, chain, createdAt }]. */
+export async function getDeposits(currency, startAt) {
+  const data = await request("GET", `/api/v1/deposits?currency=${currency}&startAt=${Math.floor(startAt)}&pageSize=100`);
+  return (data?.items || []).map((d) => ({ id: String(d.id || d.walletTxId || `${d.createdAt}-${d.amount}`), amount: Number(d.amount), status: String(d.status || ""), walletTxId: d.walletTxId || null, chain: d.chain || null, createdAt: Number(d.createdAt) }));
+}
+
+/** The API key's own permissions ("General,Spot,Withdrawal"…), or null if KuCoin won't say. */
+export async function getApiKeyPermissions() {
+  const d = await request("GET", "/api/v1/user/api-key").catch(() => null);
+  return d?.permission ? String(d.permission) : null;
+}
+
 export async function withdraw({ currency, address, amount, chain }) {
   const v3 = await request("POST", "/api/v3/withdrawals", { currency, toAddress: address, amount: String(amount), withdrawType: "ADDRESS", chain, isInner: false }).catch((err) => err);
   if (!(v3 instanceof Error)) return v3?.withdrawalId || v3;
