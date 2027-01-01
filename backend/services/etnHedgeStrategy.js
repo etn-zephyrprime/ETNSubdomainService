@@ -260,3 +260,41 @@ export function affordableHedgeUsd(available, maxUsd, minUsd = 20, sizes = HEDGE
   const usd = Math.floor(Math.min(available, maxUsd) * 100 + 1e-6) / 100;
   return usd >= minUsd && !sizes.includes(usd) ? usd : null;
 }
+
+// ---- sizing a live sell-side hedge, and a stuck exchange leg -----------------------------------------
+
+/**
+ * The largest sell-on-ElectroSwap hedge (dollars) the balances allow: the venue's USDT (it buys the ETN
+ * back there, with a 2% buffer) AND the ETN the ElectroSwap leg may sell — the wallet's spendable ETN, the
+ * hedge ETN limit's room (ETN_BOT_HEDGE_MAX_ETN_OUT + walletEtnNet) and the total ETN-out limit's room —
+ * at `priceUsd` per ETN (the size is turned back into ETN at the same price). Any limit may be Infinity.
+ */
+export function hedgeSellMaxUsd({ exchangeUsdt, spendableEtn = Infinity, hedgeRoomEtn = Infinity, totalRoomEtn = Infinity, priceUsd }) {
+  const byUsdt = exchangeUsdt / 1.02 - 0.01;
+  const etnCap = Math.min(spendableEtn, hedgeRoomEtn, totalRoomEtn);
+  const byEtn = Number.isFinite(etnCap) && priceUsd > 0 ? Math.max(0, etnCap) * priceUsd * 0.999 : Infinity;
+  return Math.max(0, Math.min(byUsdt, byEtn));
+}
+
+export const STUCK_LEG_DEFAULTS = { alertAfterMs: 10 * 60000, alertEveryMs: 3600000 };
+
+/** Whether an unfinished hedge leg (opened at leg.at) is due a "still open" alert: once after alertAfterMs,
+ * then at most every alertEveryMs (leg.stuckAlertAt = the last one). */
+export function stuckLegAlertDue(leg, nowMs, cfg = STUCK_LEG_DEFAULTS) {
+  const opened = Date.parse(leg?.at || "");
+  if (!Number.isFinite(opened) || nowMs - opened < cfg.alertAfterMs) return false;
+  const last = Date.parse(leg.stuckAlertAt || "");
+  return !Number.isFinite(last) || nowMs - last >= cfg.alertEveryMs;
+}
+
+/** Balances with what an unfinished hedge leg still needs on its venue taken out, so nothing else spends
+ * it: a buy leg's remaining USDT budget, a sell leg's remaining ETN. Returns a new object. */
+export function reserveForHedgeLeg(balances, venue, leg) {
+  const c = leg?.cex;
+  const legVenue = c?.venue || leg?.venue || "kucoin";
+  if (!balances || !leg || legVenue !== venue) return balances;
+  const out = { ...balances };
+  if (leg.dir === "sellOnEs") out.USDT = Math.max(0, (out.USDT || 0) - (c ? c.budgetUsd : leg.esUsd || 0));
+  else out.ETN = Math.max(0, (out.ETN || 0) - (c ? c.availableEtn : leg.esEtn || 0));
+  return out;
+}
