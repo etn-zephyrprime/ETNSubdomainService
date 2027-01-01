@@ -56,6 +56,36 @@ export function botEtnInventory(state) {
   return state.budgetEtn + state.realizedGainEtn - openSold + gap + triangles + catchup - (state.profitTakenEtn || 0);
 }
 
+// Orders that sell the bot's ETN now to buy it back later — the ones ETN_BOT_MAX_TOTAL_ETN_OUT limits.
+// (The gap seed is left out: it's sold once, for good, to stock the gap book.)
+export const NEW_ETN_SALE_KINDS = new Set(["sell", "cuSellFirst", "gapSell", "hedgeSellEs"]);
+
+/**
+ * ETN sold and not yet bought back, across every strategy — each sale counted once, wherever it is:
+ *   ladder lots (open)            etnSold
+ *   sell-first catch-up lots      etn
+ *   a gap trade's first leg       gapLeg.etnSold (its buy leg hasn't filled)
+ *   an unfinished sell-side hedge hedgeLeg.esEtn (sold on ElectroSwap, the exchange buy not done)
+ *   a sale still in flight        pending.amountIn (not in any of the above until it settles)
+ * Returns { totalEtn, parts }.
+ */
+export function totalEtnOut(state) {
+  const parts = {
+    ladder: (state.lots || []).filter((l) => l.status === "open").reduce((s, l) => s + (l.etnSold || 0), 0),
+    sellFirst: (state.cu?.lots || []).filter((l) => l.kind === "sellFirst").reduce((s, l) => s + (l.etn || 0), 0),
+    gapLeg: state.gapLeg?.etnSold || 0,
+    hedgeLeg: state.hedgeLeg?.dir === "sellOnEs" ? state.hedgeLeg.esEtn || 0 : 0,
+    pending: state.pending && NEW_ETN_SALE_KINDS.has(state.pending.kind) ? state.pending.amountIn || 0 : 0,
+  };
+  return { totalEtn: Object.values(parts).reduce((a, b) => a + b, 0), parts };
+}
+
+/** Room left under the total ETN-out limit (Infinity when the limit is off: unset, 0 or not a number). */
+export function totalEtnOutRoom(state, maxTotalEtnOut) {
+  if (!(maxTotalEtnOut > 0) || !Number.isFinite(maxTotalEtnOut)) return Infinity;
+  return Math.max(0, maxTotalEtnOut - totalEtnOut(state).totalEtn);
+}
+
 /** Realized ETN gain across completed strategies, net of live hedge and CEX-arbitrage fees. */
 export function totalAccruedEtn(state) {
   return (state.realizedGainEtn || 0) +
