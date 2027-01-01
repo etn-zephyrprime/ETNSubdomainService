@@ -30,6 +30,8 @@
 import { ethers } from "ethers";
 import { createRpcProvider } from "./rpcProvider.js";
 import { BRIDGE, sendBridge } from "./etnKucoinBridge.js";
+import { HORKOS_ADDRESS, HORKOS_ABI, HORKOS_TOKENS, HORKOS_DEFAULTS, OFFER_STATUS, offerCandidate, afterFee, fillNumbers, fillBlocked, bestFill, freshHorkosBook, applyHorkosFill, newOfferIds } from "../services/etnHorkosStrategy.js";
+import { ownerWallets } from "../services/etnBotHistory.js";
 import { manualBuyReserve, lessManualBuyReserve, manualBridgeUnbooked } from "../services/etnManualBuy.js";
 import os from "os";
 import { getBotState, setBotState, botStateConfigured, claimBotLease, releaseBotLease } from "../state/etnAccumulatorBotState.js";
@@ -113,6 +115,20 @@ export function readConfig() {
     gapRebalanceMaxCostPct: num("ETN_BOT_GAP_REBALANCE_MAX_COST_PCT", GAP_REBALANCE_DEFAULTS.maxCostPct),
     gapRebalanceMinSidePct: num("ETN_BOT_GAP_REBALANCE_MIN_SIDE_PCT", GAP_REBALANCE_DEFAULTS.minSideSharePct),
     triEnabled: process.env.ETN_BOT_TRI_ENABLED === "true",
+    // Horkos arbitrage (services/etnHorkosStrategy.js): read offers when ENABLED; fill them only when LIVE too.
+    horkosEnabled: process.env.ETN_BOT_HORKOS_ENABLED === "true",
+    horkosLive: process.env.ETN_BOT_HORKOS_LIVE === "true" && process.env.ETN_BOT_HORKOS_ENABLED === "true" && process.env.ETN_BOT_MODE === "live",
+    horkos: {
+      minGainEtn: num("ETN_BOT_HORKOS_MIN_GAIN_ETN", HORKOS_DEFAULTS.minGainEtn),
+      minGainPct: num("ETN_BOT_HORKOS_MIN_GAIN_PCT", HORKOS_DEFAULTS.minGainPct),
+      maxEtn: num("ETN_BOT_HORKOS_MAX_ETN", HORKOS_DEFAULTS.maxEtn),
+      everyMs: num("ETN_BOT_HORKOS_EVERY_MS", HORKOS_DEFAULTS.everyMs),
+      slippageBps: num("ETN_BOT_HORKOS_SLIPPAGE_BPS", HORKOS_DEFAULTS.slippageBps),
+      maxTradesPerDay: num("ETN_BOT_HORKOS_MAX_TRADES_PER_DAY", HORKOS_DEFAULTS.maxTradesPerDay),
+      stuckAlertMs: HORKOS_DEFAULTS.stuckAlertMs,
+      // Makers never filled: the owner's wallets (ETN_BOT_OWNER_WALLETS) plus any listed here.
+      exclude: String(process.env.ETN_BOT_HORKOS_EXCLUDE_MAKERS || "").split(",").map((a) => a.trim()).filter(Boolean),
+    },
     triMinGainEtn: num("ETN_BOT_TRI_MIN_GAIN_ETN", TRIANGLE_DEFAULTS.minGainEtn),
     triMaxEtn: num("ETN_BOT_TRI_MAX_ETN", 30000),
     triMaxTradesPerDay: num("ETN_BOT_TRI_MAX_TRADES_PER_DAY", 48),
@@ -227,6 +243,7 @@ const QUOTER_ABI = [
 const ROUTER_ABI = [
   "function exactInput((bytes path, address recipient, uint256 amountIn, uint256 amountOutMinimum) params) payable returns (uint256 amountOut)",
   "function exactInputSingle((address tokenIn, address tokenOut, uint24 fee, address recipient, uint256 amountIn, uint256 amountOutMinimum, uint160 sqrtPriceLimitX96) params) payable returns (uint256 amountOut)",
+  "function exactOutputSingle((address tokenIn, address tokenOut, uint24 fee, address recipient, uint256 amountOut, uint256 amountInMaximum, uint160 sqrtPriceLimitX96) params) payable returns (uint256 amountIn)",
   "function unwrapWETH9(uint256 amountMinimum, address recipient) payable",
   "function refundETH() payable",
   "function multicall(uint256 deadline, bytes[] data) payable returns (bytes[] results)",
@@ -638,6 +655,332 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
     const deadline = Math.floor(Date.now() / 1000) + 300;
     await simulated(router.multicall.staticCall(deadline, calls, { value: amountIn }));
     return router.multicall(deadline, calls, { value: amountIn });
+  }
+
+  // ---- Horkos arbitrage (services/etnHorkosStrategy.js) ------------------------------------------
+  const horkosRead = new ethers.Contract(HORKOS_ADDRESS, HORKOS_ABI, provider);
+  const etnOf = (raw) => Number(ethers.formatEther(raw));
+  let lastHorkosAt = 0;
+
+  /** payEtn: ETN the received tokens sell for. payToken: ETN it takes to buy the tokens the offer asks. */
+  async function horkosQuote(c) {
+    const t = HORKOS_TOKENS[c.symbol];
+    if (c.side === "payEtn") {
+      const q = new ethers.Contract(QUOTER, QUOTER_ABI, provider);
+      const r = await q.quoteExactInputSingle.staticCall({ tokenIn: t.token, tokenOut: WETN, amountIn: afterFee(c.tokenAmount, c.feeBps), fee: t.fee, sqrtPriceLimitX96: 0 });
+      return etnOf(r[0]);
+    }
+    const q = new ethers.Contract(QUOTER, QUOTER_OUT_ABI, provider);
+    const r = await q.quoteExactOutputSingle.staticCall({ tokenIn: WETN, tokenOut: t.token, amount: c.tokenAmount, fee: t.fee, sqrtPriceLimitX96: 0 });
+    return etnOf(r[0]);
+  }
+
+  /** WETN that went into (+) or came out of (−) the token's pool in a receipt (its Swap event). */
+  function poolWetnDelta(receipt, symbol) {
+    const t = HORKOS_TOKENS[symbol];
+    for (const log of receipt.logs) {
+      if (log.address.toLowerCase() !== t.pool.toLowerCase()) continue;
+      try {
+        const ev = poolIface.parseLog(log);
+        if (ev?.name === "Swap") return etnOf(t.wetnIs0 ? ev.args.amount0 : ev.args.amount1);
+      } catch {
+        // not the Swap event
+      }
+    }
+    return null;
+  }
+  const gasOf = (receipt) => etnOf(receipt.gasUsed * (receipt.gasPrice ?? receipt.effectiveGasPrice ?? 0n));
+
+  /** Reads offers (new ones plus the open ones it knows) and fills the best mispriced one. True if it acted. */
+  async function horkosCheck(state, lim, day) {
+    const hb = state.horkos || (state.horkos = freshHorkosBook());
+    if (state.horkosLeg || Date.now() - lastHorkosAt < cfg.horkos.everyMs) return false;
+    lastHorkosAt = Date.now();
+    state.horkosTradesByDay = state.horkosTradesByDay || {};
+    const count = Number(await horkosRead.offerCount());
+    const fresh = newOfferIds(hb, count);
+    const ids = [...new Set([...(hb.openIds || []), ...fresh])];
+    if (!ids.length) return false;
+    const offers = await horkosRead.getOffers(ids);
+    if (fresh.length) hb.lastOfferId = fresh[fresh.length - 1];
+    const nowSec = Math.floor(Date.now() / 1000);
+    const excludeMakers = [...ownerWallets(), ...cfg.horkos.exclude];
+    const open = [];
+    const evaluated = [];
+    for (let i = 0; i < ids.length; i++) {
+      const o = offers[i];
+      if (Number(o.status) === OFFER_STATUS.Open && !(Number(o.expiresAt) && nowSec > Number(o.expiresAt))) open.push(ids[i]);
+      const c = offerCandidate(ids[i], o, { nowSec, botWallet: wallet?.address, excludeMakers });
+      if (!c) continue;
+      if (c.skip) {
+        if (!hb.skipped[ids[i]]) console.log(`🤖 ETN bot (Horkos): offer #${ids[i]} not for the bot — ${c.skip}`);
+        hb.skipped[ids[i]] = c.skip;
+        continue;
+      }
+      const quote = await horkosQuote(c).catch(() => 0);
+      evaluated.push({ c, n: fillNumbers(c, quote, etnOf) });
+    }
+    hb.openIds = open;
+    for (const k of Object.keys(hb.skipped)) if (!open.includes(Number(k))) delete hb.skipped[k];
+    const canSpend = (etn) => lim.canSpendEtn(etn);
+    hb.lastCheck = { at: new Date().toISOString(), open: open.length, candidates: evaluated.map(({ c, n }) => ({ id: c.id, side: c.side, symbol: c.symbol, gainEtn: Math.round(n.gainEtn), gainPct: Number(n.gainPct.toFixed(2)), blocked: fillBlocked(n, cfg.horkos, canSpend) })) };
+    const best = bestFill(evaluated, cfg.horkos, canSpend);
+    if (!best) return false;
+    if ((state.horkosTradesByDay[day] || 0) >= cfg.horkos.maxTradesPerDay) return false;
+    const { c, n } = best;
+    const what = c.side === "payEtn" ? `pay ${fmtEtn(n.etnIn)} ETN for ${c.symbol}, sell it on ElectroSwap for ~${fmtEtn(n.etnOut)} ETN` : `buy its ${c.symbol} on ElectroSwap for ~${fmtEtn(n.etnIn)} ETN, pay it for ${fmtEtn(n.etnOut)} ETN`;
+    if (!cfg.horkosLive) {
+      if (hb.paperNoted !== c.id) notify(`🔎 Horkos offer #${c.id} is mispriced: ${what} — +${fmtEtn(n.gainEtn)} ETN (${n.gainPct.toFixed(1)}%). Not filled (ETN_BOT_HORKOS_LIVE is off).`);
+      hb.paperNoted = c.id;
+      return false;
+    }
+    state.horkosTradesByDay[day] = (state.horkosTradesByDay[day] || 0) + 1;
+    const t = HORKOS_TOKENS[c.symbol];
+    const tokenBefore = await new ethers.Contract(t.token, ERC20_ABI, provider).balanceOf(wallet.address);
+    state.horkosLeg = { offerId: c.id, side: c.side, symbol: c.symbol, etnAmount: c.etnAmount.toString(), tokenAmount: c.tokenAmount.toString(), feeBps: c.feeBps, expected: { etnIn: n.etnIn, etnOut: n.etnOut, gainEtn: n.gainEtn }, stage: c.side === "payEtn" ? "accept" : "buy", tokenBefore: tokenBefore.toString(), etnIn: null, etnOutstanding: 0, gasEtn: 0, txs: [], at: new Date().toISOString() };
+    console.log(`🤖 ETN bot (Horkos): filling offer #${c.id} — ${what} (+${fmtEtn(n.gainEtn)} ETN expected)`);
+    await saveWithRetry(state);
+    await completeHorkosLeg(state);
+    return true;
+  }
+
+  /** Sends one step's transaction, or picks up the one already sent: the receipt, or null while waiting. A
+   * sent step whose nonce was used by another transaction never happened: its record is cleared. */
+  async function horkosTx(state, key, send) {
+    const leg = state.horkosLeg;
+    if (leg[key]?.hash) {
+      const r = await provider.getTransactionReceipt(leg[key].hash);
+      if (r) return r;
+      if ((await provider.getTransactionCount(wallet.address, "latest")) > leg[key].nonce) {
+        if (await provider.getTransactionReceipt(leg[key].hash)) return provider.getTransactionReceipt(leg[key].hash);
+        delete leg[key];
+        return "dropped";
+      }
+      return null;
+    }
+    const tx = await send();
+    leg[key] = { hash: tx.hash, nonce: tx.nonce };
+    leg.txs.push(tx.hash);
+    await saveWithRetry(state);
+    return tx.wait();
+  }
+
+  async function approveExact(tokenAddr, spender, amount) {
+    const token = new ethers.Contract(tokenAddr, ERC20_ABI, wallet);
+    if ((await token.allowance(wallet.address, spender)) < amount) await (await token.approve(spender, amount)).wait(); // exact, never unlimited
+  }
+
+  function settleHorkos(state, etnOut, { unwound = false } = {}) {
+    const leg = state.horkosLeg;
+    const hb = state.horkos || (state.horkos = freshHorkosBook());
+    const gain = applyHorkosFill(hb, { offerId: leg.offerId, side: leg.side, symbol: leg.symbol, etnIn: leg.etnIn, etnOut, gasEtn: leg.gasEtn, at: new Date().toISOString(), txs: leg.txs, unwound });
+    state.horkosLeg = null;
+    actedThisTick = true;
+    notify(unwound
+      ? `⚠️ Horkos offer #${leg.offerId} was gone before the bot could pay for it — sold the ${leg.symbol} back: ${gain >= 0 ? "+" : "−"}${fmtEtn(Math.abs(gain))} ETN (gas included)`
+      : `🤝 Horkos offer #${leg.offerId} filled (${leg.side === "payEtn" ? `paid ETN, sold the ${leg.symbol} on ElectroSwap` : `bought ${leg.symbol} on ElectroSwap, paid it for ETN`}): ${fmtEtn(leg.etnIn)} ETN in, ${fmtEtn(etnOut)} out — ${gain >= 0 ? "+" : "−"}${fmtEtn(Math.abs(gain))} ETN (gas included)`);
+    return true;
+  }
+
+  /** Runs (or resumes) the fill's steps. True once it's finished; false while a step waits. */
+  async function completeHorkosLeg(state) {
+    const leg = state.horkosLeg;
+    const t = HORKOS_TOKENS[leg.symbol];
+    const horkos = new ethers.Contract(HORKOS_ADDRESS, HORKOS_ABI, wallet);
+    const router = new ethers.Contract(SWAP_ROUTER, ROUTER_ABI, wallet);
+    const etnAmount = BigInt(leg.etnAmount), tokenAmount = BigInt(leg.tokenAmount);
+    const offerNow = async () => (await horkosRead.getOffers([leg.offerId]))[0];
+    const mine = (o) => Number(o.status) === OFFER_STATUS.Completed && o.taker.toLowerCase() === wallet.address.toLowerCase();
+    const deadline = () => Math.floor(Date.now() / 1000) + 300;
+    const stuck = (why) => {
+      if (!leg.stuckSince) leg.stuckSince = new Date().toISOString();
+      const since = Date.now() - Date.parse(leg.stuckSince);
+      if (since >= cfg.horkos.stuckAlertMs && (!leg.stuckAlertAt || Date.now() - Date.parse(leg.stuckAlertAt) >= 3600000)) {
+        leg.stuckAlertAt = new Date().toISOString();
+        notify(`⏳ Horkos offer #${leg.offerId}: ${why} (${Math.round(since / 60000)} min) — the bot retries every check and never sells below break-even.`);
+      }
+      return false;
+    };
+
+    // ---- payEtn: accept (pay ETN, get the token), then sell the token ----
+    if (leg.stage === "accept" && leg.side === "payEtn") {
+      const o = await offerNow();
+      if (!mine(o)) {
+        if (Number(o.status) !== OFFER_STATUS.Open) {
+          console.log(`🤖 ETN bot (Horkos): offer #${leg.offerId} was taken or cancelled first — nothing spent`);
+          state.horkosLeg = null;
+          return true;
+        }
+        // Nothing is spent yet: an accept that won't go through (delisted, expired, price…) just ends the fill.
+        const sim = await horkos.acceptOffer.staticCall(leg.offerId, { value: etnAmount }).then(() => null, (e) => e.shortMessage || e.message);
+        if (sim) {
+          console.log(`🤖 ETN bot (Horkos): offer #${leg.offerId} can't be accepted (${sim}) — nothing spent`);
+          state.horkosLeg = null;
+          return true;
+        }
+        const r = await horkosTx(state, "acceptTx", () => horkos.acceptOffer(leg.offerId, { value: etnAmount }));
+        if (r === null) return stuck("the accept is still unconfirmed");
+        if (r === "dropped" || r.status !== 1) {
+          state.horkosLeg = null;
+          notify(`⚠️ Horkos offer #${leg.offerId}: the accept ${r === "dropped" ? "was dropped" : "reverted"} — nothing filled`);
+          return true;
+        }
+        leg.gasEtn += gasOf(r);
+      }
+      leg.etnIn = etnOf(etnAmount);
+      leg.etnOutstanding = leg.etnIn;
+      leg.tokensHeld = afterFee(tokenAmount, leg.feeBps).toString();
+      leg.stage = "sell";
+      await saveWithRetry(state);
+    }
+    if (leg.stage === "sell") {
+      if (!leg.sellTx?.hash) {
+        const held = await new ethers.Contract(t.token, ERC20_ABI, provider).balanceOf(wallet.address);
+        const amountIn = BigInt(leg.tokensHeld) < held ? BigInt(leg.tokensHeld) : held;
+        const q = new ethers.Contract(QUOTER, QUOTER_ABI, provider);
+        const quoted = (await q.quoteExactInputSingle.staticCall({ tokenIn: t.token, tokenOut: WETN, amountIn, fee: t.fee, sqrtPriceLimitX96: 0 }))[0];
+        const breakEven = ethers.parseEther((leg.etnIn + leg.gasEtn).toFixed(18));
+        const minOut = (quoted * BigInt(10000 - cfg.horkos.slippageBps)) / 10000n;
+        if (quoted < breakEven) return stuck(`its ${leg.symbol} sells for ${fmtEtn(etnOf(quoted))} ETN now, under the ${fmtEtn(etnOf(breakEven))} ETN paid`);
+        const floor = minOut > breakEven ? minOut : breakEven;
+        await approveExact(t.token, SWAP_ROUTER, amountIn);
+        const calls = [
+          routerIface.encodeFunctionData("exactInputSingle", [{ tokenIn: t.token, tokenOut: WETN, fee: t.fee, recipient: ADDRESS_THIS, amountIn, amountOutMinimum: floor, sqrtPriceLimitX96: 0 }]),
+          routerIface.encodeFunctionData("unwrapWETH9", [floor, wallet.address]),
+        ];
+        const dl = deadline();
+        await simulated(router.multicall.staticCall(dl, calls));
+        leg.sellIn = amountIn.toString();
+        const r = await horkosTx(state, "sellTx", () => router.multicall(dl, calls));
+        return finishSell(state, r, stuck);
+      }
+      return finishSell(state, await horkosTx(state, "sellTx", null), stuck);
+    }
+
+    // ---- payToken: buy the token on ElectroSwap, then accept (pay it, get ETN) ----
+    if (leg.stage === "buy") {
+      if (!leg.buyTx?.hash) {
+        const o = await offerNow();
+        if (Number(o.status) !== OFFER_STATUS.Open) {
+          console.log(`🤖 ETN bot (Horkos): offer #${leg.offerId} was taken or cancelled first — nothing spent`);
+          state.horkosLeg = null;
+          return true;
+        }
+        // Already bought before a restart (the token arrived but the record didn't): go on to the accept.
+        const held = await new ethers.Contract(t.token, ERC20_ABI, provider).balanceOf(wallet.address);
+        if (held >= BigInt(leg.tokenBefore) + tokenAmount && leg.etnIn == null) {
+          leg.etnIn = leg.expected.etnIn;
+          leg.etnOutstanding = leg.etnIn;
+          leg.stage = "accept";
+          await saveWithRetry(state);
+        } else {
+          const q = new ethers.Contract(QUOTER, QUOTER_OUT_ABI, provider);
+          const quoted = (await q.quoteExactOutputSingle.staticCall({ tokenIn: WETN, tokenOut: t.token, amount: tokenAmount, fee: t.fee, sqrtPriceLimitX96: 0 }))[0];
+          const etnBack = afterFee(etnAmount, leg.feeBps);
+          // Never pay more than leaves the minimum gain: quote + slippage, capped there.
+          const cap = etnBack - ethers.parseEther(String(cfg.horkos.minGainEtn));
+          const withSlip = (quoted * BigInt(10000 + cfg.horkos.slippageBps)) / 10000n;
+          const maxIn = withSlip < cap ? withSlip : cap;
+          if (quoted > maxIn) {
+            console.log(`🤖 ETN bot (Horkos): offer #${leg.offerId} no longer pays — ${leg.symbol} costs ${fmtEtn(etnOf(quoted))} ETN now`);
+            state.horkosLeg = null;
+            return true;
+          }
+          const calls = [
+            routerIface.encodeFunctionData("exactOutputSingle", [{ tokenIn: WETN, tokenOut: t.token, fee: t.fee, recipient: wallet.address, amountOut: tokenAmount, amountInMaximum: maxIn, sqrtPriceLimitX96: 0 }]),
+            routerIface.encodeFunctionData("refundETH", []),
+          ];
+          const dl = deadline();
+          const sim = await router.multicall.staticCall(dl, calls, { value: maxIn }).then(() => null, (e) => e.shortMessage || e.message);
+          if (sim) {
+            console.log(`🤖 ETN bot (Horkos): buying ${leg.symbol} for offer #${leg.offerId} won't go through (${sim}) — nothing spent`);
+            state.horkosLeg = null;
+            return true;
+          }
+          leg.etnOutstanding = etnOf(maxIn); // the most it can have cost, until the receipt says
+          const r = await horkosTx(state, "buyTx", () => router.multicall(dl, calls, { value: maxIn }));
+          if (!(await finishBuy(state, r, stuck))) return !state.horkosLeg;
+        }
+      } else if (!(await finishBuy(state, await horkosTx(state, "buyTx", null), stuck))) {
+        return !state.horkosLeg;
+      }
+    }
+    if (leg.stage === "accept" && leg.side === "payToken") {
+      const o = await offerNow();
+      if (!mine(o)) {
+        if (Number(o.status) !== OFFER_STATUS.Open) {
+          leg.stage = "unwind";
+          await saveWithRetry(state);
+        } else {
+          await approveExact(t.token, HORKOS_ADDRESS, tokenAmount);
+          const sim = await horkos.acceptOffer.staticCall(leg.offerId).then(() => null, (e) => e.shortMessage || e.message);
+          const r = sim ? "cannot" : await horkosTx(state, "acceptTx", () => horkos.acceptOffer(leg.offerId));
+          if (r === null) return stuck("the accept is still unconfirmed");
+          if (r === "cannot" || r === "dropped" || r.status !== 1) {
+            if (sim) console.log(`🤖 ETN bot (Horkos): offer #${leg.offerId} can't be accepted (${sim}) — selling the ${leg.symbol} back`);
+            leg.stage = "unwind";
+            await saveWithRetry(state);
+          } else {
+            leg.gasEtn += gasOf(r);
+            return settleHorkos(state, etnOf(afterFee(etnAmount, leg.feeBps)));
+          }
+        }
+      } else {
+        return settleHorkos(state, etnOf(afterFee(etnAmount, leg.feeBps)));
+      }
+    }
+    if (leg.stage === "unwind") {
+      if (state.horkosLeg !== leg) return true;
+      // The offer went before the bot paid: sell the token it bought back to ETN, at the market.
+      if (!leg.unwindTx?.hash) {
+        const held = await new ethers.Contract(t.token, ERC20_ABI, provider).balanceOf(wallet.address);
+        const amountIn = tokenAmount < held ? tokenAmount : held;
+        const q = new ethers.Contract(QUOTER, QUOTER_ABI, provider);
+        const quoted = (await q.quoteExactInputSingle.staticCall({ tokenIn: t.token, tokenOut: WETN, amountIn, fee: t.fee, sqrtPriceLimitX96: 0 }))[0];
+        const minOut = (quoted * BigInt(10000 - cfg.horkos.slippageBps)) / 10000n;
+        await approveExact(t.token, SWAP_ROUTER, amountIn);
+        const calls = [
+          routerIface.encodeFunctionData("exactInputSingle", [{ tokenIn: t.token, tokenOut: WETN, fee: t.fee, recipient: ADDRESS_THIS, amountIn, amountOutMinimum: minOut, sqrtPriceLimitX96: 0 }]),
+          routerIface.encodeFunctionData("unwrapWETH9", [minOut, wallet.address]),
+        ];
+        const dl = deadline();
+        await simulated(router.multicall.staticCall(dl, calls));
+        const r = await horkosTx(state, "unwindTx", () => router.multicall(dl, calls));
+        return finishSell(state, r, stuck, { unwound: true });
+      }
+      return finishSell(state, await horkosTx(state, "unwindTx", null), stuck, { unwound: true });
+    }
+    return false;
+  }
+
+  async function finishSell(state, r, stuck, { unwound = false } = {}) {
+    const leg = state.horkosLeg;
+    const key = unwound ? "unwindTx" : "sellTx";
+    if (r === null) return stuck("the ElectroSwap sale is still unconfirmed");
+    if (r === "dropped" || r.status !== 1) {
+      delete leg[key];
+      await saveWithRetry(state);
+      return stuck(`the ElectroSwap sale ${r === "dropped" ? "was dropped" : "reverted"}; retrying`);
+    }
+    leg.gasEtn += gasOf(r);
+    const back = triangleAmounts(r)?.etnOut ?? -(poolWetnDelta(r, leg.symbol) || 0);
+    return settleHorkos(state, back, { unwound });
+  }
+
+  async function finishBuy(state, r, stuck) {
+    const leg = state.horkosLeg;
+    if (r === null) return stuck("the ElectroSwap purchase is still unconfirmed");
+    if (r === "dropped" || r.status !== 1) {
+      state.horkosLeg = null;
+      notify(`⚠️ Horkos offer #${leg.offerId}: buying its ${leg.symbol} ${r === "dropped" ? "was dropped" : "reverted"} — nothing filled`);
+      return false;
+    }
+    leg.gasEtn += gasOf(r);
+    leg.etnIn = poolWetnDelta(r, leg.symbol) ?? leg.expected.etnIn;
+    leg.etnOutstanding = leg.etnIn;
+    leg.stage = "accept";
+    await saveWithRetry(state);
+    return true;
   }
 
   /** ETN a filled triangle returned: WETN's Withdrawal by the router (the final unwrap). */
@@ -2006,6 +2349,16 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
         await saveWithRetry(state);
         return;
       }
+      // A Horkos fill between its two steps: finish it (never below break-even unless the offer is gone).
+      // While its second step waits, the other strategies carry on.
+      if (state.horkosLeg && cfg.mode === "live" && wallet) {
+        const done = await completeHorkosLeg(state).catch((err) => {
+          console.warn("⚠️  ETN bot (Horkos): finishing the fill failed:", err.shortMessage || err.message);
+          return false;
+        });
+        await saveWithRetry(state);
+        if (done) return;
+      }
 
       // The venues' real taker fees (hourly) — every break-even price below uses them.
       if (cfg.hedgeLive || cfg.arbLive || cfg.hedgePaper || cfg.arbPaper) await refreshFees().catch(() => null);
@@ -2034,7 +2387,7 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
 
       // USDT/USDC you send to the wallet joins the gap book (live only; see reconcileGapStables). Not while a
       // book rebalance is in flight: its USDC would look like a top-up and then be booked twice.
-      if ((cfg.gapEnabled || cfg.cuEnabled || cfg.hedgeLive) && cfg.mode === "live" && wallet && !state.gapRebalancePending && !manualBridgeUnbooked(state)) await reconcileGapStables(state, mids);
+      if ((cfg.gapEnabled || cfg.cuEnabled || cfg.hedgeLive) && cfg.mode === "live" && wallet && !state.gapRebalancePending && !manualBridgeUnbooked(state) && !state.horkosLeg) await reconcileGapStables(state, mids);
 
       const quotes = await gatherQuotes(provider, state, cfg.clipEtn);
       if (wallet) {
@@ -2211,6 +2564,18 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
           triNote = ` · best triangle ${best ? `${best.name} ${best.edgePct >= 0 ? "+" : ""}${best.edgePct.toFixed(2)}% before ~${prescreenEdgePct(TRIANGLE_ROUTES.find((r) => r.name === best.name)).toFixed(1)}% fees` : "unreadable"} (+${fmtEtn(state.tri.gainEtn)} ETN over ${state.tri.trades})`;
         } else {
           triNote = ` · triangle daily cap (${cfg.triMaxTradesPerDay}) reached`;
+        }
+      }
+
+      // 4b. A mispriced Horkos offer (every cfg.horkos.everyMs).
+      if (cfg.horkosEnabled && wallet) {
+        const filled = await horkosCheck(state, lim, day).catch((err) => {
+          console.warn("⚠️  ETN bot (Horkos): offer check failed:", err.shortMessage || err.message);
+          return false;
+        });
+        if (filled) {
+          await saveWithRetry(state);
+          return;
         }
       }
 
@@ -2409,6 +2774,7 @@ export async function startEtnAccumulatorBot() {
   const gapText =
     (cfg.gapEnabled ? `; gap mode ON (seed ${fmtEtn(cfg.gapSeedEtn)} ETN, clip ${fmtEtn(cfg.gapClipEtn)}, min gain ${cfg.gapMinGainPct}%${cfg.gapRebalance ? `, rebalance below ${cfg.gapRebalanceMinSidePct}% a side at <= ${cfg.gapRebalanceMaxCostPct}% cost` : ""})` : "; gap mode off") +
     (cfg.triEnabled ? `; triangles ON (up to ${fmtEtn(cfg.triMaxEtn)} ETN, min gain ${cfg.triMinGainEtn} ETN)` : "; triangles off") +
+    (cfg.horkosEnabled ? `; Horkos ${cfg.horkosLive ? "LIVE" : "watching (not filling)"} (min gain ${cfg.horkos.minGainEtn} ETN and ${cfg.horkos.minGainPct}%, up to ${fmtEtn(cfg.horkos.maxEtn)} ETN a fill)` : "; Horkos off") +
     (cfg.hedgeLive ? `; HEDGING LIVE (${cfg.hedgeLagPct}%+ gap, min ${cfg.hedgeMinProfitPct}% / ${fmtUsd(cfg.hedgeMinProfitUsd)}, up to $${cfg.hedgeMaxUsd}, max ${fmtEtn(cfg.hedgeMaxEtnOut)} ETN on the CEX side; round trip ${cfg.hedgeRebalance ? "ON" : "off"}; venues: ${Object.values(VENUES).filter((v) => v.configured()).map((v) => v.name).join(" + ") || "none"})` : cfg.hedgePaper ? "; hedging paper-only (KuCoin + HTX books)" : "") +
     (cfg.arbLive ? `; CEX ARB LIVE (KuCoin <-> HTX, min ${cfg.arb.minEdgePct}% / ${fmtUsd(cfg.arb.minProfitUsd)} after fees, up to $${Math.max(...cfg.arb.sizesUsd)})` : cfg.arbPaper ? "; CEX arb paper-only" : "") +
     (cfg.profitFloorEtn > 0 ? `; profit floor ${fmtEtn(cfg.profitFloorEtn)} ETN` : "") +

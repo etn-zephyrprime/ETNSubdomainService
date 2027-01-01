@@ -55,7 +55,9 @@ export function botEtnInventory(state) {
   // Closed-off buy-first lots (scripts/resetOldEtnBotLedger.js --close-buy-first): their ETN is the bot's
   // own now — the pot's dollars that bought it are spent for good — without counting as a gain.
   const catchup = (state.cu?.gainEtn || 0) + (state.cu?.convertedEtn || 0) - (state.cu?.lots || []).filter((l) => l.kind === "sellFirst").reduce((s, l) => s + l.etn, 0);
-  return state.budgetEtn + state.realizedGainEtn - openSold + gap + triangles + catchup - (state.profitTakenEtn || 0);
+  // Horkos fills (services/etnHorkosStrategy.js): the gain, less ETN out in a fill still between its steps.
+  const horkos = (state.horkos?.gainEtn || 0) - (state.horkosLeg?.etnOutstanding || 0);
+  return state.budgetEtn + state.realizedGainEtn - openSold + gap + triangles + catchup + horkos - (state.profitTakenEtn || 0);
 }
 
 // Orders that sell the bot's ETN now to buy it back later — the ones ETN_BOT_MAX_TOTAL_ETN_OUT limits.
@@ -77,6 +79,7 @@ export function totalEtnOut(state) {
     sellFirst: (state.cu?.lots || []).filter((l) => l.kind === "sellFirst").reduce((s, l) => s + (l.etn || 0), 0),
     gapLeg: state.gapLeg?.etnSold || 0,
     hedgeLeg: state.hedgeLeg?.dir === "sellOnEs" ? state.hedgeLeg.esEtn || 0 : 0,
+    horkosLeg: state.horkosLeg?.etnOutstanding || 0,
     pending: state.pending && NEW_ETN_SALE_KINDS.has(state.pending.kind) ? state.pending.amountIn || 0 : 0,
   };
   return { totalEtn: Object.values(parts).reduce((a, b) => a + b, 0), parts };
@@ -95,7 +98,8 @@ export function totalAccruedEtn(state) {
     (state.tri?.gainEtn || 0) +
     (state.cu?.gainEtn || 0) +
     (state.hedgeLive?.gainEtn || 0) - (state.hedgeLive?.costsEtn || 0) +
-    (state.cexArb?.gainEtn || 0) - (state.cexArb?.costsEtn || 0);
+    (state.cexArb?.gainEtn || 0) - (state.cexArb?.costsEtn || 0) +
+    (state.horkos?.gainEtn || 0);
 }
 
 /**
@@ -219,7 +223,8 @@ export function profitNowEtn(state, { ladderBack = {}, cuBack = {}, cuNeed = {} 
     (state.tri?.gainEtn || 0) +
     (state.cu?.gainEtn || 0) +
     (state.hedgeLive?.gainEtn || 0) - (state.hedgeLive?.costsEtn || 0) +
-    (state.cexArb?.gainEtn || 0) - (state.cexArb?.costsEtn || 0);
+    (state.cexArb?.gainEtn || 0) - (state.cexArb?.costsEtn || 0) +
+    (state.horkos?.gainEtn || 0);
   let sellOpenEtn = 0;
   let buyOpenEtn = 0;
   let allQuoted = true;

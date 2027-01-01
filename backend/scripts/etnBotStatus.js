@@ -77,6 +77,7 @@ async function main() {
   console.log(`\n  ETN ACCUMULATED:     ${signed(accumulated)} ETN   (${((accumulated / s.budgetEtn) * 100).toFixed(2)}% of the ${etn(s.budgetEtn)} ETN budget, ~${signed(accumulated / days)} ETN/day)`);
   if (state.gap) console.log(`    from gap trades:   ${signed(s.gapGainEtn)} ETN over ${s.gapTrades} trade(s)${state.gap.rebalances ? `, net of ${state.gap.rebalances} book rebalance(s) costing $${state.gap.rebalanceCostUsd.toFixed(2)} (${etn(state.gap.rebalanceCostEtn)} ETN)` : ""}${state.gapRebalancePending ? ` · rebalance in flight: ${state.gapRebalancePending.txHash}` : ""}`);
   if (state.tri) console.log(`    from triangles:    ${signed(s.triGainEtn)} ETN over ${s.triTrades} trade(s)`);
+  if (state.horkos) console.log(`    from Horkos fills: ${signed(state.horkos.gainEtn)} ETN over ${state.horkos.fills} fill(s), gas included${state.horkosLeg ? ` — offer #${state.horkosLeg.offerId} between its steps (${state.horkosLeg.stage})` : ""}`);
   if (state.cu) console.log(`    from KuCoin catch-up: ${signed(s.cuGainEtn)} ETN over ${s.cuClosed} closed lot(s)`);
   if (state.hedgeLive) console.log(`    from hedged trades:   ${signed(hedgeGainEtn)} ETN over ${state.hedgeLive.trades} hedge(s), net of round-trip fees`);
   const pf = state.profitFloor;
@@ -160,6 +161,12 @@ async function main() {
   if (state.tri?.recent?.length) {
     console.log("\n  Recent triangles:   route                 ETN in     ETN out    gain");
     for (const t of state.tri.recent.slice(-10)) console.log(`  ${(t.at || "").slice(5, 16).padEnd(18)} ${t.route.padEnd(20)} ${etn(t.etnIn).padStart(8)}  ${etn(t.etnOut).padStart(9)}   ${signed(t.gainEtn)}`);
+  }
+
+  if (state.horkos) {
+    const lc = state.horkos.lastCheck;
+    if (lc) console.log(`\n  Horkos (last read ${String(lc.at).slice(5, 16)}): ${lc.open} open offer(s); ${lc.candidates.length ? lc.candidates.map((c) => `#${c.id} ${c.side === "payEtn" ? "pay ETN for" : "pay"} ${c.symbol} ${c.gainEtn >= 0 ? "+" : ""}${c.gainEtn} ETN (${c.gainPct}%)${c.blocked ? ` — ${c.blocked}` : " — fillable"}`).join("; ") : "none the bot could fill"}`);
+    for (const f of (state.horkos.recent || []).slice(-10)) console.log(`  ${(f.at || "").slice(5, 16).padEnd(18)} offer #${f.offerId} ${f.side === "payEtn" ? "paid ETN, sold" : "bought, paid"} ${f.symbol}${f.unwound ? " (unwound)" : ""}   ${etn(f.etnIn)} in  ${etn(f.etnOut)} out   ${signed(f.gainEtn)}`);
   }
 
   if (state.lots.length) {

@@ -79,5 +79,6 @@ export function busyReason(state) {
   if (state.arbLeg) return "a CEX arbitrage leg is unfinished (arbLeg)";
   if (state.gapLeg) return "a gap trade's second leg is unfinished (gapLeg)";
   if (state.gapRebalancePending) return "a gap book rebalance is in flight (gapRebalancePending)";
+  if (state.horkosLeg) return `a Horkos fill (offer #${state.horkosLeg.offerId}) is between its two steps (horkosLeg)`;
   return null;
 }
