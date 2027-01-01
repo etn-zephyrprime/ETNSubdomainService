@@ -177,7 +177,7 @@ export function summarize(state, buybackQuotes = {}, gapStablesEtn = 0, catchup 
   const contributedEtn = state.budgetEtn + (state.gap?.depositEtn || 0) + (catchup.contributedEtn || 0);
   return {
     budgetEtn: state.budgetEtn,
-    cyclesClosed: closed.length,
+    cyclesClosed: closed.length + (state.closedLotsArchived || 0), // + closed lots trimmed from the books (scripts/resetOldEtnBotLedger.js)
     lotsOpen: open.length,
     realizedGainEtn: state.realizedGainEtn,
     openEtnSold,

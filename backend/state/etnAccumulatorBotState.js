@@ -104,6 +104,16 @@ export async function setBotState(mode, state) {
   );
 }
 
+/** Saves a copy of `state` under etn-accumulator-bot-backups/ (never read by the bot), before a maintenance
+ * script edits the books. Returns the key. */
+export async function backupBotState(mode, state, tag = "backup", now = new Date()) {
+  const r2 = getR2Client();
+  if (!r2) throw new Error("R2 not configured");
+  const key = `etn-accumulator-bot-backups/${mode}-${now.toISOString().replace(/[:.]/g, "-")}-${String(tag).replace(/[^a-z0-9-]/gi, "")}.json`;
+  await r2.send(new PutObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: key, Body: JSON.stringify(state, null, 2), ContentType: "application/json", CacheControl: "no-store" }));
+  return key;
+}
+
 // ── Single ownership ─────────────────────────────────────────────────────────────────────────────
 // During a Render deploy the old and new instances run side by side for a while; two bots trading the
 // same wallet and the same books (each saving over the other's) is how a bridged $89 got "reduced"
