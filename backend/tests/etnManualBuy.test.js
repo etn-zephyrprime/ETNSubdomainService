@@ -406,3 +406,23 @@ test("the summary never says 'withdrew' before the withdrawal is sent", async ()
   assert.match(summary(state.manualBuys.runs[0]), /NOT withdrawn yet/);
   assert.doesNotMatch(summary(state.manualBuys.runs[0]), /withdrew/);
 });
+
+test("a withdrawal KuCoin's cap split in two still closes the run (the live case), and is reported as the total", async () => {
+  const w = world({ noPerm: true });
+  const s = books();
+  startRun(s, w);
+  const first = await runWithCrashes(w, s);
+  const run = first.state.manualBuys.runs[0];
+  assert.match((await runWithCrashes(w, first.state)).r.message, /in one go/);
+  const a = Math.floor(run.withdraw.amount * 0.73);
+  w.withdrawals.push({ id: "k1", address: TO.toLowerCase(), amount: a, fee: 308.13, status: "SUCCESS" });
+  assert.equal((await runWithCrashes(w, first.state)).r.status, "stopped", "one part alone doesn't close it");
+  w.withdrawals.push({ id: "k2", address: TO, amount: run.withdraw.amount - a - 400, fee: 308.13, status: "SUCCESS" });
+  const done = await runWithCrashes(w, first.state);
+  assert.equal(done.r.status, "done");
+  const wd = done.state.manualBuys.runs[0].withdraw;
+  assert.equal(wd.id, "k1,k2");
+  assert.equal(wd.withdrawnEtn, run.withdraw.amount - 400);
+  assert.match(done.r.message, /fees 616\.26/);
+  assert.deepEqual(manualBuyReserve(done.state), { USDC: 0, USDT: 0, ETN: 0, ETNMain: 0 });
+});
