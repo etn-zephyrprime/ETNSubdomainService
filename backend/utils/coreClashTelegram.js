@@ -67,16 +67,16 @@ function buildFooter() {
 
 /**
  * Sends an HTML-formatted text message via the Zephyros bot. `threadId` is optional — omit for
- * the chat's General topic.
+ * the chat's General topic. `chatId` posts to another chat or channel instead of the group.
  */
-export async function sendZephyrosMessage(text, { threadId, footer = true } = {}) {
+export async function sendZephyrosMessage(text, { threadId, chatId, footer = true } = {}) {
   if (!zephyrosBotConfigured()) {
     console.warn("ℹ️  [CoreClash] Zephyros bot not configured (COREBOT_ZEPHYROS_BOT_TOKEN / COREBOT_TELEGRAM_CHAT_ID) — skipping:", text.slice(0, 80));
     return null;
   }
 
   return callTelegramApi(COREBOT_ZEPHYROS_BOT_TOKEN, "sendMessage", {
-    chat_id: COREBOT_TELEGRAM_CHAT_ID,
+    chat_id: chatId || COREBOT_TELEGRAM_CHAT_ID,
     text: footer ? text + buildFooter() : text,
     parse_mode: "HTML",
     disable_web_page_preview: true,
@@ -109,13 +109,13 @@ export async function sendZephyrosAnimation(animation, caption, { threadId, foot
  * image already uploaded once) or a Buffer (uploaded as multipart). Returns Telegram's result — its
  * `photo` array carries the file_id to reuse next time. Captions are limited to 1,024 characters.
  */
-export async function sendZephyrosPhoto(photo, caption, { threadId, footer = true, filename = "image.png" } = {}) {
+export async function sendZephyrosPhoto(photo, caption, { threadId, chatId, footer = true, filename = "image.png" } = {}) {
   if (!zephyrosBotConfigured()) {
     console.warn("ℹ️  [CoreClash] Zephyros bot not configured — skipping photo:", caption.slice(0, 80));
     return null;
   }
   const fields = {
-    chat_id: COREBOT_TELEGRAM_CHAT_ID,
+    chat_id: chatId || COREBOT_TELEGRAM_CHAT_ID,
     caption: footer ? caption + buildFooter() : caption,
     parse_mode: "HTML",
     ...(threadId != null ? { message_thread_id: threadId } : {}),
