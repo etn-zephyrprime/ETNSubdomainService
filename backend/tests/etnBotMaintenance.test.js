@@ -56,3 +56,19 @@ test("dry runs write nothing: every write, backup and lease call comes after the
     }
   }
 });
+
+test("--keep-history: every trim (closed lots, recents, balance history) is skipped, in the dry run and with --apply", () => {
+  const src = readFileSync(new URL("../scripts/resetOldEtnBotLedger.js", import.meta.url), "utf8");
+  const main = src.slice(src.indexOf("async function main()"));
+  const calls = [...main.matchAll(/trimBooks\(|historyPlan\(|setBotHistory\(/g)];
+  assert.ok(calls.length >= 4);
+  for (const c of calls) {
+    const before = main.slice(0, c.index);
+    const guard = Math.max(before.lastIndexOf("if (KEEP_HISTORY)"), before.lastIndexOf("if (!KEEP_HISTORY)"));
+    assert.ok(guard >= 0, `${c[0]} at ${c.index} isn't behind a --keep-history check`);
+  }
+  // the apply path returns before the history is re-planned or written
+  const apply = main.slice(main.indexOf("if (!APPLY) return"));
+  assert.ok(apply.indexOf('if (KEEP_HISTORY) return') < apply.indexOf("historyPlan("));
+  assert.ok(apply.indexOf("if (!KEEP_HISTORY) trimBooks(") >= 0);
+});

@@ -10,6 +10,8 @@
 //   3. Drops closed ladder lots, `recent` entries and balance-history rows older than --days — keeping what
 //      a total or a guard still reads (the arbitrage's last 10 trades, the closed-lot count, the history
 //      rows the real-gain line values its stablecoin flows with).
+//      --keep-history skips this step: the balance chart and the activity lists stay as they are, and only
+//      the write-offs (step 2) are applied.
 // Budget, every gain and cost total, startedAt, the lot counters and the real-gain start balance are kept.
 //
 // Dry run by default (prints everything, writes nothing). --apply takes the bot's lease (the bot stands by),
@@ -19,6 +21,7 @@
 // Usage (from backend/, in the Render shell):
 //   node scripts/resetOldEtnBotLedger.js [--days 3]
 //   node scripts/resetOldEtnBotLedger.js [--days 3] --apply
+//   add --keep-history to either to write off old lots without trimming any history
 import dotenv from "dotenv";
 import { ethers } from "ethers";
 import { createRpcProvider } from "../utils/rpcProvider.js";
@@ -34,6 +37,7 @@ dotenv.config();
 
 const args = process.argv.slice(2);
 const APPLY = args.includes("--apply");
+const KEEP_HISTORY = args.includes("--keep-history"); // write-offs only: no closed lots, recents or balance-history rows removed
 const daysArg = args.includes("--days") ? Number(args[args.indexOf("--days") + 1]) : 3;
 const MODE = "live";
 const etn = (n) => (n == null ? "?" : Math.round(n).toLocaleString("en-US"));
@@ -175,11 +179,19 @@ async function main() {
   if (Math.abs(fb.inventory - fa.inventory) > 1e-6) throw new Error(`BUG: inventory would change (${fb.inventory} -> ${fa.inventory}) — not applying`);
   if (fa.floor?.below && !fb.floor?.below) console.log(`  ⚠️  After the write-off the profit floor's reading (${signed(fa.profit.profitEtn)}) is under the ${etn(cfg.profitFloorEtn)} ETN floor: the bot will block new ${fa.floor.buys ? "catch-up buys" : ""}${fa.floor.buys && fa.floor.sells ? " and " : ""}${fa.floor.sells ? "sells" : ""} until it recovers (or ETN_BOT_PROFIT_FLOOR_ETN is lowered).`);
 
-  console.log(`\nTrimming entries older than the cutoff:`);
-  const trimReport = trimBooks(after, cutoffMs);
-  printTrims(trimReport);
-  const { rows, plan: hp } = await historyPlan(cutoffMs);
-  console.log(`    ${"balance history".padEnd(20)} ${hp.drop.length} of ${rows.length} rows removed${hp.reason ? ` — ${hp.reason}` : hp.keep.length > rows.filter((r) => Date.parse(r.at) >= cutoffMs).length ? ` (older rows the real-gain line still reads are kept: ${hp.keep.length - rows.filter((r) => Date.parse(r.at) >= cutoffMs).length})` : ""}`);
+  let trimReport = [];
+  let hp = { drop: [] };
+  if (KEEP_HISTORY) {
+    console.log(`\n--keep-history: closed lots, activity lists and the balance history are left as they are.`);
+  } else {
+    console.log(`\nTrimming entries older than the cutoff (add --keep-history to skip this):`);
+    trimReport = trimBooks(after, cutoffMs);
+    printTrims(trimReport);
+    const h = await historyPlan(cutoffMs);
+    hp = h.plan;
+    const rows = h.rows;
+    console.log(`    ${"balance history".padEnd(20)} ${hp.drop.length} of ${rows.length} rows removed${hp.reason ? ` — ${hp.reason}` : hp.keep.length > rows.filter((r) => Date.parse(r.at) >= cutoffMs).length ? ` (older rows the real-gain line still reads are kept: ${hp.keep.length - rows.filter((r) => Date.parse(r.at) >= cutoffMs).length})` : ""}`);
+  }
   console.log(`  Kept as they are: budget ${etn(state.budgetEtn)} ETN, every gain and cost total (less the write-offs), startedAt ${state.startedAt}, lot counters, the real-gain start balance.`);
 
   const nothing = !plan.writeOff.length && !trimReport.some((r) => r.removed) && !hp.drop.length;
@@ -203,8 +215,8 @@ async function main() {
     const backupKey = await backupBotState(MODE, state, "ledger-reset");
     console.log(`Backup saved: ${backupKey}`);
     applyWriteOffs(state, fresh.writeOff, { etnValueNow: q });
-    trimBooks(state, cutoffMs);
-    state.maintenance = [...(state.maintenance || []), { id: runId, at: new Date().toISOString(), script: "resetOldEtnBotLedger", days: daysArg, writeOffs: fresh.writeOff.length, etnLost: fresh.writeOff.reduce((s, t) => s + t.etn, 0) }].slice(-20);
+    if (!KEEP_HISTORY) trimBooks(state, cutoffMs);
+    state.maintenance = [...(state.maintenance || []), { id: runId, at: new Date().toISOString(), script: "resetOldEtnBotLedger", days: daysArg, keepHistory: KEEP_HISTORY, writeOffs: fresh.writeOff.length, etnLost: fresh.writeOff.reduce((s, t) => s + t.etn, 0) }].slice(-20);
     await lease.check();
     await setBotState(MODE, state);
     await sleep(2000);
@@ -212,6 +224,7 @@ async function main() {
     if (!(saved.maintenance || []).some((m) => m.id === runId)) throw new Error(`the save didn't stick — nothing changed; the backup is ${backupKey}`);
     console.log("✅ Books saved and verified.");
 
+    if (KEEP_HISTORY) return console.log("Balance history left as it is (--keep-history).");
     // History last (a separate object the hourly snapshot also writes): re-read and re-plan just before writing.
     const { rows: rowsNow, plan: hpNow } = await historyPlan(cutoffMs);
     if (hpNow.drop.length && !hpNow.reason) {
