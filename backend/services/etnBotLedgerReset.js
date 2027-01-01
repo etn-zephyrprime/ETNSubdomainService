@@ -159,6 +159,28 @@ function nearestPricedRow(rows, atMs) {
 }
 
 /**
+ * Closes off buy-first catch-up lots by hand (mutates; no transaction). A buy-first lot is pot dollars that
+ * bought ETN, held back to be sold once that ETN restores the dollars. Closing it off accepts the purchase
+ * as final: the lot's ETN becomes the bot's own (cu.convertedEtn, in the inventory), the dollars it owed
+ * back are dropped. No gain total moves ("ETN accumulated" is unchanged), the pot stays as money put in,
+ * and the mark-to-market is unchanged (it already counted the lot's ETN as held). `ids` must all be open
+ * buy-first lots, else it throws and changes nothing. `needNow[id]` (optional): ETN it would have taken to
+ * restore the dollars today, kept in the audit entry. Returns the closed lots.
+ */
+export function closeBuyFirstLots(state, ids, { at = new Date().toISOString(), needNow = {} } = {}) {
+  const lots = state.cu?.lots || [];
+  const picked = ids.map((id) => lots.find((l) => l.id === id && l.kind !== "sellFirst"));
+  const missing = ids.filter((_, i) => !picked[i]);
+  if (missing.length) throw new Error(`not open buy-first lots: #${missing.join(", #")} — nothing changed`);
+  for (const lot of picked) {
+    state.cu.lots.splice(state.cu.lots.indexOf(lot), 1);
+    state.cu.convertedEtn = (state.cu.convertedEtn || 0) + lot.etn;
+    state.writeOffs = [...(state.writeOffs || []), { at, kind: "buyFirst", id: lot.id, stable: lot.stable, usd: lot.usd, etnKept: lot.etn, openedAt: lot.openedAt || null, etnNeededNow: needNow[lot.id] ?? null, treatment: "closed off: ETN kept as the bot's own (cu.convertedEtn), dollars owed dropped" }].slice(-100);
+  }
+  return picked;
+}
+
+/**
  * Which balance-history rows can go. The chart only shows rows, but the real-gain line also READS them: it
  * values each stablecoin flow at the nearest snapshot's price, and falls back to the first row after
  * ETN_BOT_GAIN_SINCE when no start balance is saved. So every row at or after the cutoff is kept, plus the

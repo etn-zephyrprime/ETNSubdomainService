@@ -6,7 +6,9 @@
 //   2. Writes off open ladder and sell-first lots older than --days (default 3). Sends NO transaction: the
 //      lot leaves the books, its dollars join the gap book, and its full ETN is booked as a loss in its own
 //      gain total, so the bot's ETN inventory doesn't change (services/etnBotLedgerReset.js explains it).
-//      Old buy-first lots are listed and left alone.
+//      Old buy-first lots are listed and left alone — unless named with --close-buy-first 22,26, which closes
+//      them off: their ETN becomes the bot's own, the dollars they owed back are dropped, no gain total moves
+//      (services/etnBotLedgerReset.js closeBuyFirstLots).
 //   3. Drops closed ladder lots, `recent` entries and balance-history rows older than --days — keeping what
 //      a total or a guard still reads (the arbitrage's last 10 trades, the closed-lot count, the history
 //      rows the real-gain line values its stablecoin flows with).
@@ -22,6 +24,7 @@
 //   node scripts/resetOldEtnBotLedger.js [--days 3]
 //   node scripts/resetOldEtnBotLedger.js [--days 3] --apply
 //   add --keep-history to either to write off old lots without trimming any history
+//   add --close-buy-first 22,26 to close off those buy-first lots too
 import dotenv from "dotenv";
 import { ethers } from "ethers";
 import { createRpcProvider } from "../utils/rpcProvider.js";
@@ -30,7 +33,7 @@ import { readConfig, POOLS, WETN, QUOTER } from "../utils/etnAccumulatorBot.js";
 import { botEtnInventory, totalAccruedEtn, profitNowEtn, profitFloorBlocks } from "../services/etnAccumulatorStrategy.js";
 import { openSellEtn } from "../services/etnCatchupStrategy.js";
 import { fetchOwnerFlows } from "../services/etnBotHistory.js";
-import { openTrades, planWriteOffs, applyWriteOffs, trimBooks, planHistoryTrim } from "../services/etnBotLedgerReset.js";
+import { openTrades, planWriteOffs, applyWriteOffs, trimBooks, planHistoryTrim, closeBuyFirstLots } from "../services/etnBotLedgerReset.js";
 import { createLeaseKeeper, busyReason, LEASE_SETTLE_MS } from "../services/etnBotMaintenance.js";
 
 dotenv.config();
@@ -38,6 +41,7 @@ dotenv.config();
 const args = process.argv.slice(2);
 const APPLY = args.includes("--apply");
 const KEEP_HISTORY = args.includes("--keep-history"); // write-offs only: no closed lots, recents or balance-history rows removed
+const closeIds = args.includes("--close-buy-first") ? String(args[args.indexOf("--close-buy-first") + 1] || "").split(",").map((x) => Number(x.replace("#", "").trim())).filter((n) => Number.isInteger(n) && n > 0) : [];
 const daysArg = args.includes("--days") ? Number(args[args.indexOf("--days") + 1]) : 3;
 const MODE = "live";
 const etn = (n) => (n == null ? "?" : Math.round(n).toLocaleString("en-US"));
@@ -81,7 +85,7 @@ function printTrades(trades, q, days) {
     const value = t.kind === "buyFirst" ? (v ? `needs ${etn(v)} to restore $` : "unquoted") : v ? `buys back ${etn(v)}` : "unquoted";
     const pl = v == null ? null : t.kind === "buyFirst" ? t.etn - v : v - t.etn;
     const old = t.ageDays != null && t.ageDays > days;
-    const action = t.kind === "buyFirst" ? (old ? "  (old, left alone)" : "") : old ? "  -> WRITE OFF" : t.ageDays == null ? "  (no open date: kept)" : "";
+    const action = t.kind === "buyFirst" ? (closeIds.includes(t.id) ? "  -> CLOSE OFF (keep the ETN)" : old ? "  (old, left alone)" : "") : old ? "  -> WRITE OFF" : t.ageDays == null ? "  (no open date: kept)" : "";
     console.log(`  ${t.kind.padEnd(10)} ${String(t.id).padStart(4)}   ${t.stable.padEnd(6)} ${etn(t.etn).padStart(9)}  ${usd(t.usd).padStart(9)}   ${(t.openedAt || "?").slice(0, 16).padEnd(17)}  ${t.ageDays == null ? "    ?" : `${t.ageDays.toFixed(1)}d`.padStart(5)}    ${value.padEnd(24)} ${signed(pl).padStart(9)}${action}`);
   }
 }
@@ -146,7 +150,8 @@ async function main() {
   const q = await quoteTrades(provider, trades);
   console.log(`ETN bot books (live), updated ${state.updatedAt || "?"} — older than ${daysArg} day(s) = opened before ${new Date(cutoffMs).toISOString().slice(0, 16)}Z`);
   printTrades(trades, q, daysArg);
-  if (plan.keptOldBuyFirst.length) console.log(`\n  ${plan.keptOldBuyFirst.length} old buy-first lot(s) are listed only: writing one off would need ETN sold to get its dollars back.`);
+  const leftOld = plan.keptOldBuyFirst.filter((t) => !closeIds.includes(t.id));
+  if (leftOld.length) console.log(`\n  ${leftOld.length} old buy-first lot(s) are listed only: name them with --close-buy-first ${leftOld.map((t) => t.id).join(",")} to close them off (their ETN kept as the bot's own).`);
 
   const busy = busyReason(state);
   if (busy) console.log(`\n⚠️  The bot is mid-trade: ${busy}. --apply will refuse until that's settled.`);
@@ -170,13 +175,23 @@ async function main() {
   } else {
     console.log(`\nNo ladder or sell-first lot is older than ${daysArg} day(s) — nothing to write off.`);
   }
+  let closeEtn = 0;
+  if (args.includes("--close-buy-first")) {
+    if (!closeIds.length) throw new Error("--close-buy-first needs lot numbers, e.g. --close-buy-first 22,26");
+    const closed = closeBuyFirstLots(after, closeIds, { needNow: Object.fromEntries(closeIds.map((id) => [id, q[`buyFirst:${id}`]])) });
+    closeEtn = closed.reduce((a, l) => a + l.etn, 0);
+    console.log(`\nBuy-first lots closed off (${closed.length}, no transactions): their ${etn(closeEtn)} ETN becomes the bot's own; the dollars they owed back are dropped. No gain total moves.`);
+    for (const l of closed) console.log(`  buyFirst #${l.id}: $${l.usd.toFixed(2)} ${l.stable} bought ${etn(l.etn)} ETN on ${String(l.openedAt).slice(0, 10)} — kept (restoring the dollars would have taken ${etn(q[`buyFirst:${l.id}`])} ETN now)`);
+  }
 
   console.log(`\nBefore / after:`);
   const fb = figures(state, q, cfg);
   const fa = figures(after, q, cfg);
   printFigures("before", fb, cfg);
   printFigures("after ", fa, cfg);
-  if (Math.abs(fb.inventory - fa.inventory) > 1e-6) throw new Error(`BUG: inventory would change (${fb.inventory} -> ${fa.inventory}) — not applying`);
+  if (Math.abs(fa.inventory - fb.inventory - closeEtn) > 1e-6) throw new Error(`BUG: inventory would change by ${fa.inventory - fb.inventory}, expected ${closeEtn} — not applying`);
+  if (Math.abs(fa.accumulated - fb.accumulated + plan.writeOff.reduce((a, t) => a + t.etn, 0)) > 1e-6) throw new Error("BUG: ETN accumulated would move by more than the write-offs — not applying");
+  if (closeEtn) console.log(`  The bot can now trade the ${etn(closeEtn)} ETN (ETN held +${etn(closeEtn)}); the profit floor no longer counts these lots' ${signed(-closeIds.reduce((a, id) => a + ((q[`buyFirst:${id}`] || 0) - (state.cu.lots.find((l) => l.id === id)?.etn || 0)), 0))} ETN.`);
   if (fa.floor?.below && !fb.floor?.below) console.log(`  ⚠️  After the write-off the profit floor's reading (${signed(fa.profit.profitEtn)}) is under the ${etn(cfg.profitFloorEtn)} ETN floor: the bot will block new ${fa.floor.buys ? "catch-up buys" : ""}${fa.floor.buys && fa.floor.sells ? " and " : ""}${fa.floor.sells ? "sells" : ""} until it recovers (or ETN_BOT_PROFIT_FLOOR_ETN is lowered).`);
 
   let trimReport = [];
@@ -194,7 +209,7 @@ async function main() {
   }
   console.log(`  Kept as they are: budget ${etn(state.budgetEtn)} ETN, every gain and cost total (less the write-offs), startedAt ${state.startedAt}, lot counters, the real-gain start balance.`);
 
-  const nothing = !plan.writeOff.length && !trimReport.some((r) => r.removed) && !hp.drop.length;
+  const nothing = !plan.writeOff.length && !closeEtn && !trimReport.some((r) => r.removed) && !hp.drop.length;
   if (nothing) return console.log("\nNothing to change.");
   if (!APPLY) return console.log("\nDry run — nothing written. Run again with --apply to save it.");
 
@@ -212,11 +227,13 @@ async function main() {
     const fresh = planWriteOffs(state, { days: daysArg, nowMs });
     const ids = (p) => p.writeOff.map((t) => `${t.kind}:${t.id}`).sort().join(",");
     if (ids(fresh) !== ids(plan)) return console.log("Stopped: the open lots changed since the dry run above — nothing written; run it again.");
+    if (closeIds.some((id) => !state.cu?.lots?.some((l) => l.id === id && l.kind !== "sellFirst"))) return console.log("Stopped: a buy-first lot named in --close-buy-first is no longer open — nothing written.");
     const backupKey = await backupBotState(MODE, state, "ledger-reset");
     console.log(`Backup saved: ${backupKey}`);
     applyWriteOffs(state, fresh.writeOff, { etnValueNow: q });
+    if (closeIds.length) closeBuyFirstLots(state, closeIds, { needNow: Object.fromEntries(closeIds.map((id) => [id, q[`buyFirst:${id}`]])) });
     if (!KEEP_HISTORY) trimBooks(state, cutoffMs);
-    state.maintenance = [...(state.maintenance || []), { id: runId, at: new Date().toISOString(), script: "resetOldEtnBotLedger", days: daysArg, keepHistory: KEEP_HISTORY, writeOffs: fresh.writeOff.length, etnLost: fresh.writeOff.reduce((s, t) => s + t.etn, 0) }].slice(-20);
+    state.maintenance = [...(state.maintenance || []), { id: runId, at: new Date().toISOString(), script: "resetOldEtnBotLedger", days: daysArg, keepHistory: KEEP_HISTORY, writeOffs: fresh.writeOff.length, buyFirstClosed: closeIds, etnLost: fresh.writeOff.reduce((s, t) => s + t.etn, 0) }].slice(-20);
     await lease.check();
     await setBotState(MODE, state);
     await sleep(2000);
