@@ -42,3 +42,30 @@ export function fastTriggerReason({ mids, kMid = null, last }, cfg = FAST_DEFAUL
   const fresh = last.acted || moved >= cfg.changePct || kMoved >= cfg.kucoinChangePct;
   return fresh ? { reason: standing, urgent: false } : null;
 }
+
+/**
+ * The fast path's choice for one big gap: a live hedge if one is ready and profitable within timeoutMs,
+ * else the plain fast sale — never both. `prepare()` only READS (books, balances, quotes) and resolves to
+ * a hedge plan or null; a late answer is ignored. Returns { action: "hedge", plan } | { action: "sale", reason }.
+ */
+export async function chooseFastAction({ prepare, timeoutMs = 1000 }) {
+  if (typeof prepare !== "function") return { action: "sale", reason: "live hedging off" };
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ timedOut: true }), Math.max(0, timeoutMs));
+  });
+  try {
+    const r = await Promise.race([
+      Promise.resolve()
+        .then(prepare)
+        .then((plan) => ({ plan }), (err) => ({ error: err })),
+      timeout,
+    ]);
+    if (r.timedOut) return { action: "sale", reason: `hedge not ready within ${timeoutMs} ms` };
+    if (r.error) return { action: "sale", reason: `hedge check failed (${r.error.message})` };
+    if (!r.plan) return { action: "sale", reason: "no profitable hedge the balances allow" };
+    return { action: "hedge", plan: r.plan };
+  } finally {
+    clearTimeout(timer);
+  }
+}

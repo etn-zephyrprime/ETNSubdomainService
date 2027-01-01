@@ -36,6 +36,10 @@ export const CATCHUP_DEFAULTS = {
   maxSellEtn: 40000, // sell side: the most ETN out in open sell-first lots at once
   staleDays: 3, // sell side: a lot open this long may close early...
   staleMaxLossEtn: 1000, // ...if buying back costs at most this many ETN (frees the sell cap)
+  // Part of maxSellEtn kept for big gaps (ETN_BOT_CU_BIG_GAP_RESERVE_ETN / _PCT): a sale on a premium below
+  // bigGapPct may only use maxSellEtn - bigGapReserveEtn; one at or above it may use the whole cap. 0 = off.
+  bigGapReserveEtn: 0,
+  bigGapPct: 5,
 };
 
 const isSellFirst = (lot) => lot.kind === "sellFirst";
@@ -99,26 +103,84 @@ export function parseLagTiers(text, key) {
 
 const pickTier = (tiers, lag) => (tiers || []).find((t) => lag >= t.lag);
 
+/** The big-gap reserve actually held back (0 when off), never more than the cap itself. */
+export const bigGapReserveOf = (cfg) => Math.min(Math.max(0, cfg.bigGapReserveEtn || 0), Math.max(0, cfg.maxSellEtn || 0));
+
 /**
- * A sell to open (the opt-in sell side), or null: the dearest pool, if it's at least lagPct ABOVE
- * KuCoin, selling clipUsd's worth of ETN at its mid — within maxSellEtn and what the bot can spend.
- * With cfg.sellTiers the clip grows with the premium (and is trimmed to the cap's room, down to
- * minSellEtn); with cfg.sellReentry the wait since the last sell shrinks as the premium grows.
+ * The part of the big-gap reserve not yet used by big-gap sales (ETN). Sell-first lots fill the ordinary
+ * part of the cap (maxSellEtn - reserve) first; anything out beyond it has come from the reserve. Smaller
+ * trades in every strategy leave at least this much ETN in the wallet, so a big gap can still be sold into.
  */
-export function decideCatchupSell(book, lags, mids, cfg = CATCHUP_DEFAULTS, nowMs = Date.now(), canSpendEtn = () => true) {
+export function unusedBigGapReserveEtn(book, cfg) {
+  const reserve = bigGapReserveOf(cfg);
+  if (!(reserve > 0)) return 0;
+  const used = Math.max(0, openSellEtn(book) - (cfg.maxSellEtn - reserve));
+  return Math.max(0, reserve - used);
+}
+
+/**
+ * The sell to open (the opt-in sell side), with the reason when there's none: { sell, reason }.
+ * sell = { stable, etn, lagPct, bigGap, wantEtn, limitedBy } — the dearest pool, if it's at least lagPct
+ * ABOVE KuCoin, selling clipUsd's worth of ETN at its mid.
+ *
+ * With cfg.sellTiers the clip grows with the premium and is then SHRUNK to the smallest of: the clip, the
+ * cap's room, the wallet's spendable ETN and the bot's inventory (and the total ETN-out limit's room) —
+ * skipped only below minSellEtn. limitedBy names what shrank it (null = the full clip). With
+ * cfg.sellReentry the wait since the last sell shrinks as the premium grows.
+ *
+ * Big-gap reserve (cfg.bigGapReserveEtn > 0): below cfg.bigGapPct the cap's room is maxSellEtn - reserve,
+ * and the wallet must keep the reserve's unused part; at or above it the whole cap and wallet are usable.
+ *
+ * limits: { walletEtn, inventory, totalRoomEtn } (each optional: unset = no limit). walletEtn is the
+ * wallet's ETN after the gas reserve. A function instead (the old form) is asked canSpend(etn) of the
+ * final size, with no shrinking.
+ */
+export function planCatchupSell(book, lags, mids, cfg = CATCHUP_DEFAULTS, nowMs = Date.now(), limits = {}) {
   const candidates = Object.entries(lags).filter(([, lag]) => lag >= cfg.lagPct).sort((a, b) => b[1] - a[1]);
-  if (!candidates.length) return null;
+  if (!candidates.length) return { sell: null, reason: "no pool far enough above KuCoin" };
   const [stable, lagPct] = candidates[0];
+  const bigGap = lagPct >= (cfg.bigGapPct ?? CATCHUP_DEFAULTS.bigGapPct);
   const waitMin = pickTier(cfg.sellReentry, lagPct)?.min ?? cfg.reentryMinutes;
-  if (book.lastSellAt && nowMs - Date.parse(book.lastSellAt) < waitMin * 60000) return null;
-  const room = cfg.maxSellEtn - openSellEtn(book);
-  let etn = (pickTier(cfg.sellTiers, lagPct)?.usd ?? cfg.clipUsd) / mids[stable];
+  if (book.lastSellAt && nowMs - Date.parse(book.lastSellAt) < waitMin * 60000) return { sell: null, reason: `waiting ${waitMin} min since the last sell`, bigGap, lagPct, stable };
+  const reserve = bigGapReserveOf(cfg);
+  const capUsable = bigGap ? cfg.maxSellEtn : cfg.maxSellEtn - reserve;
+  const capName = reserve > 0 && !bigGap ? `the sell cap less the ${Math.round(reserve)} ETN big-gap reserve` : "the sell cap";
+  const room = capUsable - openSellEtn(book);
+  const wantEtn = (pickTier(cfg.sellTiers, lagPct)?.usd ?? cfg.clipUsd) / mids[stable];
+  const legacy = typeof limits === "function" ? limits : null;
+  const lim = legacy ? {} : limits || {};
+  const keepInWallet = bigGap ? 0 : unusedBigGapReserveEtn(book, cfg);
+  const bounds = [
+    [capName, room],
+    [keepInWallet > 0 ? `the wallet's ETN less the unused big-gap reserve (${Math.round(keepInWallet)})` : "the wallet's spendable ETN", lim.walletEtn == null ? Infinity : lim.walletEtn - keepInWallet],
+    ["the bot's ETN inventory", lim.inventory == null ? Infinity : lim.inventory],
+    ["the total ETN-out limit", lim.totalRoomEtn == null ? Infinity : lim.totalRoomEtn],
+  ];
+  const at = { stable, lagPct, bigGap };
+  if (!(wantEtn > 0)) return { sell: null, reason: "no price", ...at };
   if (cfg.sellTiers) {
-    etn = Math.min(etn, room);
-    if (etn < (cfg.minSellEtn ?? 0)) return null;
+    let etn = wantEtn;
+    let limitedBy = null;
+    for (const [name, v] of bounds) {
+      if (v < etn) {
+        etn = Math.max(0, v);
+        limitedBy = name;
+      }
+    }
+    const min = cfg.minSellEtn ?? 0;
+    if (!(etn > 0) || etn < min) return { sell: null, reason: `${limitedBy || "the clip"} leaves ${Math.round(etn)} ETN, under the ${Math.round(min)} ETN minimum sale`, ...at, wantEtn };
+    if (legacy && !legacy(etn)) return { sell: null, reason: "the bot can't spend that ETN", ...at, wantEtn };
+    return { sell: { stable, etn, lagPct, bigGap, wantEtn, limitedBy }, reason: null };
   }
-  if (!(etn > 0) || etn > room || !canSpendEtn(etn)) return null;
-  return { stable, etn, lagPct };
+  // No tiers (ETN_BOT_CU_SELL_TIERS=off): the old fixed clip — all of it, or nothing.
+  for (const [name, v] of bounds) if (wantEtn > v) return { sell: null, reason: `a ${Math.round(wantEtn)} ETN clip doesn't fit ${name} (${Math.round(Math.max(0, v))})`, ...at, wantEtn };
+  if (legacy && !legacy(wantEtn)) return { sell: null, reason: "the bot can't spend that ETN", ...at, wantEtn };
+  return { sell: { stable, etn: wantEtn, lagPct, bigGap, wantEtn, limitedBy: null }, reason: null };
+}
+
+/** A sell to open, or null — planCatchupSell without the reason. */
+export function decideCatchupSell(book, lags, mids, cfg = CATCHUP_DEFAULTS, nowMs = Date.now(), limits = {}) {
+  return planCatchupSell(book, lags, mids, cfg, nowMs, limits).sell;
 }
 
 /** The sell-first lot to buy back, or null: etnBack[lotId] = ETN its dollars would buy now. */

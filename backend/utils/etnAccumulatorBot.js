@@ -32,17 +32,17 @@ import { createRpcProvider } from "./rpcProvider.js";
 import os from "os";
 import { getBotState, setBotState, botStateConfigured, claimBotLease, releaseBotLease } from "../state/etnAccumulatorBotState.js";
 import { getNotisLinkedChatId, sendNotisDirectMessage } from "./notisLinkRouter.js";
-import { DEFAULT_CONFIG, updateEma, decide, applySell, applyBuyback, botEtnInventory, profitNowEtn, profitFloorBlocks } from "../services/etnAccumulatorStrategy.js";
+import { DEFAULT_CONFIG, updateEma, decide, applySell, applyBuyback, botEtnInventory, profitNowEtn, profitFloorBlocks, totalEtnOut, totalEtnOutRoom, NEW_ETN_SALE_KINDS } from "../services/etnAccumulatorStrategy.js";
 import { claimEtnBotOpportunityNotification, etnBotAlertWallets, formatEtnBotNotification } from "../services/etnBotNotifications.js";
 import { GAP_DEFAULTS, gapSizes, affordableLegEtn, decideGap, freshGapBook, applyGapSellLeg, applyGapBuyLeg, applyGapDeposit, GAP_REBALANCE_DEFAULTS, gapRebalanceNeed, decideGapRebalance, applyGapRebalance } from "../services/etnGapStrategy.js";
-import { FAST_DEFAULTS, fastTriggerReason } from "../services/etnFastTrigger.js";
-import { HEDGE_DEFAULTS, kucoinFill, decideHedge, freshHedgeBook, applyHedge, etnToSellForUsd, freshLiveHedgeBook, applyLiveHedge, REBALANCE_DEFAULTS, decideRebalance, settleArrival, SWEEP_DEFAULTS, sweepAmount, REFILL_DEFAULTS, decideEtnRefill, decideUsdtRefill, affordableHedgeUsd } from "../services/etnHedgeStrategy.js";
+import { FAST_DEFAULTS, fastTriggerReason, chooseFastAction } from "../services/etnFastTrigger.js";
+import { HEDGE_DEFAULTS, kucoinFill, decideHedge, freshHedgeBook, applyHedge, etnToSellForUsd, freshLiveHedgeBook, applyLiveHedge, REBALANCE_DEFAULTS, decideRebalance, settleArrival, SWEEP_DEFAULTS, sweepAmount, REFILL_DEFAULTS, decideEtnRefill, decideUsdtRefill, affordableHedgeUsd, hedgeSellMaxUsd, stuckLegAlertDue, reserveForHedgeLeg } from "../services/etnHedgeStrategy.js";
 import { VENUES, allBooks, feesOf, refreshFees } from "../services/cexVenues.js";
 import { ARB_DEFAULTS, planArb, arbChecks, buyLegOrder, sellLegOrder, netFill, freshArbBook, roundDown, roundUp } from "../services/cexArbStrategy.js";
 import { allocateSharedStable, sharedStableAvailable } from "../services/etnSharedStablePool.js";
 import { htxConfigured, getWithdrawRules as htxWithdrawRules, withdraw as htxWithdraw, getBalances as htxBalances, getDepositAddress as htxDepositAddress, getTransfers as htxTransfers } from "./htxClient.js";
 import { kucoinConfigured, getTradeBalances, getSymbolRules, floorToIncrement, marketOrderAndWait, getOrderByClientOid, getBalances, getDepositAddress, innerTransfer, withdraw, getWithdrawRules, marketSellOn, getWithdrawals } from "./kucoinClient.js";
-import { CATCHUP_DEFAULTS, freshCatchupBook, kucoinMid, lagsPct, decideCatchupBuy, decideCatchupClose, decideCatchupSell, decideCatchupBuyBack, decideCatchupStaleBuyBack, applyCatchupBuy, applyCatchupClose, applyCatchupSell, applyCatchupBuyBack, applyCatchupFunding, splitDeposit, openSellUsd, openSellEtn, SELL_SIZING_DEFAULTS, parseLagTiers } from "../services/etnCatchupStrategy.js";
+import { CATCHUP_DEFAULTS, freshCatchupBook, kucoinMid, lagsPct, decideCatchupBuy, decideCatchupClose, planCatchupSell, unusedBigGapReserveEtn, decideCatchupBuyBack, decideCatchupStaleBuyBack, applyCatchupBuy, applyCatchupClose, applyCatchupSell, applyCatchupBuyBack, applyCatchupFunding, splitDeposit, openSellUsd, openSellEtn, SELL_SIZING_DEFAULTS, parseLagTiers } from "../services/etnCatchupStrategy.js";
 import { TRIANGLE_DEFAULTS, TRIANGLE_ROUTES, TRIANGLE_POOLS, TRIANGLE_FEE, prescreenEdgePct, routeEdges, decideTriangle, triangleMinOut, freshTriangleBook, applyTriangleTrade } from "../services/etnTriangleStrategy.js";
 
 const WETN = "0x138DAFbDA0CCB3d8E39C19edb0510Fc31b7C1c77";
@@ -68,7 +68,7 @@ function tiersEnv(name, key, dflt) {
   }
 }
 /** The catch-up sell side's decision settings (decideCatchupSell). */
-const catchupSellCfg = (cfg) => ({ lagPct: cfg.cuLagPct, clipUsd: cfg.cuClipUsd, reentryMinutes: cfg.cuReentryMinutes, maxSellEtn: cfg.cuMaxSellEtn, sellTiers: cfg.cuSellTiers, sellReentry: cfg.cuSellReentry, minSellEtn: SELL_SIZING_DEFAULTS.minSellEtn });
+const catchupSellCfg = (cfg) => ({ lagPct: cfg.cuLagPct, clipUsd: cfg.cuClipUsd, reentryMinutes: cfg.cuReentryMinutes, maxSellEtn: cfg.cuMaxSellEtn, sellTiers: cfg.cuSellTiers, sellReentry: cfg.cuSellReentry, minSellEtn: SELL_SIZING_DEFAULTS.minSellEtn, bigGapReserveEtn: cfg.cuBigGapReserveEtn, bigGapPct: cfg.cuBigGapPct });
 /** The wallets that see the ETN Bot tab (services/etnBotReport.js) and get its Telegram alerts. */
 export function botViewers() {
   const list = process.env.ETN_BOT_VIEWERS || "0x3Fd2e5B4AC0efF6DFDF2446abddAB3f66B425099,0x696A7B9Ea5c86dA15D569d99D75ed788CcE4db2e";
@@ -131,9 +131,18 @@ export function readConfig() {
     // "off" = the old one $clip every ETN_BOT_CU_REENTRY_MIN.
     cuSellTiers: tiersEnv("ETN_BOT_CU_SELL_TIERS", "usd", SELL_SIZING_DEFAULTS.sellTiers),
     cuSellReentry: tiersEnv("ETN_BOT_CU_SELL_REENTRY", "min", SELL_SIZING_DEFAULTS.sellReentry),
+    // Part of ETN_BOT_CU_MAX_SELL_ETN kept for big gaps (planCatchupSell): sales on a premium below
+    // ETN_BOT_CU_BIG_GAP_PCT may only use the cap less this; those at or above it may use the whole cap. And
+    // smaller trades in every strategy leave the reserve's unused part in the wallet. 0 / unset = off.
+    cuBigGapReserveEtn: Math.max(0, num("ETN_BOT_CU_BIG_GAP_RESERVE_ETN", CATCHUP_DEFAULTS.bigGapReserveEtn) || 0),
+    cuBigGapPct: num("ETN_BOT_CU_BIG_GAP_PCT", CATCHUP_DEFAULTS.bigGapPct),
+    // One limit on ETN sold and not yet bought back, across every strategy (totalEtnOut). 0 / unset = off.
+    maxTotalEtnOut: Math.max(0, num("ETN_BOT_MAX_TOTAL_ETN_OUT", 0) || 0),
     // Fast path (fastSell): when the fast watcher sees a pool at least this far above KuCoin, it opens the
     // catch-up sell straight away instead of waking a full check. 0 = off.
     fastSellLagPct: num("ETN_BOT_FAST_SELL_LAG_PCT", 5),
+    // ...and first checks, for at most this long, whether a live hedge is ready instead (fastSell).
+    fastHedgeTimeoutMs: num("ETN_BOT_FAST_HEDGE_TIMEOUT_MS", 1000),
     // Fast watcher (see startFastWatcher): 0 turns it off.
     fastMs: num("ETN_BOT_FAST_MS", 5000),
     fastMovePct: num("ETN_BOT_FAST_MOVE_PCT", FAST_DEFAULTS.movePct),
@@ -152,6 +161,8 @@ export function readConfig() {
     hedgeMinUsd: num("ETN_BOT_HEDGE_MIN_USD", 20), // smallest "what the balances allow" hedge (affordableHedgeUsd)
     hedgeMaxEtnOut: num("ETN_BOT_HEDGE_MAX_ETN_OUT", 60000), // most of the bot's ETN that may sit on KuCoin at once
     hedgeMaxTradesPerDay: num("ETN_BOT_HEDGE_MAX_TRADES_PER_DAY", 48),
+    // An unfinished hedge leg: Telegram alert once it's open this long, then at most hourly.
+    hedgeStuckAlertMs: num("ETN_BOT_HEDGE_STUCK_ALERT_MIN", 10) * 60000,
     // The round trip (rebalanceHedge): moving ETN and dollars back between KuCoin and the wallet. Needs the
     // key's Withdrawal permission; only with ETN_BOT_HEDGE_REBALANCE=true on top of live hedging.
     hedgeRebalance: process.env.ETN_BOT_HEDGE_REBALANCE === "true" && process.env.ETN_BOT_HEDGE_LIVE === "true" && process.env.ETN_BOT_MODE === "live" && kucoinConfigured(),
@@ -391,6 +402,57 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
     return Number(ethers.formatEther(await quote(provider, p.token, WETN, p.fee, ethers.parseUnits(floorTo(usd, p.decimals), p.decimals))));
   };
 
+  // ---- what each trade may spend (item: big-gap reserve + total ETN-out limit) ----
+  /** The big-gap reserve's unused part: ETN every smaller trade leaves in the wallet (0 when it's off). */
+  const reserveEtnOf = (state) => (cfg.cuEnabled && cfg.cuSellEnabled && state.cu ? unusedBigGapReserveEtn(state.cu, catchupSellCfg(cfg)) : 0);
+  const isBigGap = (lagPct) => Number.isFinite(lagPct) && lagPct >= cfg.cuBigGapPct;
+  /**
+   * This check's spending limits. walletEtn: the wallet's ETN after the gas reserve (null in paper without a
+   * wallet). A trade on a premium below the big-gap % (or with no premium: gap trades, ladder sales, seeding)
+   * leaves the reserve's unused part in the wallet; a big-gap one may use it. With the new settings unset
+   * (reserve 0, no total limit) every rule here is exactly the old canSpendEtn.
+   */
+  function spendLimits(state, walletEtn) {
+    const inventory = botEtnInventory(state);
+    const reserveEtn = reserveEtnOf(state);
+    const totalRoomEtn = totalEtnOutRoom(state, cfg.maxTotalEtnOut);
+    const spendableEtn = (lagPct) => Math.min(inventory, walletEtn == null ? Infinity : walletEtn - (isBigGap(lagPct) ? 0 : reserveEtn));
+    return {
+      inventory,
+      walletEtn,
+      reserveEtn,
+      totalRoomEtn,
+      spendableEtn,
+      canSpendEtn: (etn, lagPct) => spendableEtn(lagPct) >= etn,
+      // Triangles: the ETN comes back in the same transaction (or it reverts), so the reserve isn't at risk.
+      canSpendAny: (etn) => inventory >= etn && (walletEtn == null || walletEtn >= etn),
+      // A NEW sale of ETN (to be bought back later) under the total limit. Never asked of buy-backs or legs.
+      canSell: (etn) => etn <= totalRoomEtn + 1e-9,
+    };
+  }
+  let limitsLogged = false;
+  function logLimitsOnce(state) {
+    if (limitsLogged) return;
+    limitsLogged = true;
+    const out = totalEtnOut(state);
+    const parts = Object.entries(out.parts).filter(([, v]) => v > 0).map(([k, v]) => `${k} ${fmtEtn(v)}`).join(", ");
+    console.log(`🤖 ETN bot limits: sell-first cap ${fmtEtn(cfg.cuMaxSellEtn)} ETN, big-gap reserve ${cfg.cuBigGapReserveEtn > 0 ? `${fmtEtn(Math.min(cfg.cuBigGapReserveEtn, cfg.cuMaxSellEtn))} ETN for ${cfg.cuBigGapPct}%+ premiums (unused now ${fmtEtn(reserveEtnOf(state))})` : "off"}, total ETN-out limit ${cfg.maxTotalEtnOut > 0 ? `${fmtEtn(cfg.maxTotalEtnOut)} ETN` : "off"}; ETN out now ${fmtEtn(out.totalEtn)}${parts ? ` (${parts})` : ""}`);
+  }
+  // A big gap skipped or cut down: one log line per cause, not one per check.
+  let lastBigGapNote = null;
+  function noteBigGap(plan, where) {
+    if (!plan?.bigGap) return;
+    const s = plan.sell;
+    const text = s
+      ? s.limitedBy ? `sold ${fmtEtn(s.etn)} of the ${fmtEtn(s.wantEtn)} ETN clip — capped by ${s.limitedBy}` : null
+      : plan.reason ? `not sold — ${plan.reason}` : null;
+    if (!text) return;
+    const key = `${where}|${plan.stable}|${text.replace(/\d[\d,.]*/g, "#")}`;
+    if (key === lastBigGapNote) return;
+    lastBigGapNote = key;
+    console.log(`🤖 ETN bot (${where}): ElectroSwap ${plan.lagPct.toFixed(1)}% above KuCoin (${plan.stable}), a big gap — ${text}`);
+  }
+
   /** Marks a pre-send simulation that reverted, so it's told apart from a real failure. */
   const simulated = (p) =>
     p.catch((err) => {
@@ -617,6 +679,12 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
 
   /** Paper: fills at the quote. Live: sends, records it as pending, waits, settles. */
   async function execute(state, order) {
+    // Backstop for the total ETN-out limit: every new sale is checked where it's decided; this catches any
+    // path that wasn't. Buy-backs and second legs are never sale kinds, so they always go through.
+    if (NEW_ETN_SALE_KINDS.has(order.kind) && order.amountIn > totalEtnOutRoom(state, cfg.maxTotalEtnOut) + 1e-9) {
+      console.warn(`🛑 ETN bot: ${order.kind} of ${fmtEtn(order.amountIn)} ETN not sent — over the total ETN-out limit (${fmtEtn(cfg.maxTotalEtnOut)}, ${fmtEtn(totalEtnOut(state).totalEtn)} out)`);
+      return "blocked";
+    }
     actedThisTick = true;
     if (cfg.mode === "paper") {
       const amounts = order.kind === "triangle" ? { etnOut: order.expectedOut } : order.side === "sellEtn" ? { etnDelta: order.amountIn, stableDelta: -order.expectedOut } : { etnDelta: -order.expectedOut, stableDelta: order.amountIn };
@@ -1032,7 +1100,8 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
     // ETN wallet -> HTX
     if (!er.pending && !isOff(refillOff, "etn", "the HTX ETN refill")) {
       const rules = await htxWithdrawRules("ETN", "etn1");
-      const walletEtn = Number(ethers.formatEther(await provider.getBalance(wallet.address))) - cfg.gasReserveEtn;
+      // The big-gap reserve's unused part stays in the wallet too (0 when it's off).
+      const walletEtn = Number(ethers.formatEther(await provider.getBalance(wallet.address))) - cfg.gasReserveEtn - reserveEtnOf(state);
       const lotEtn = (state.cu?.lots || []).filter((l) => l.kind !== "sellFirst").reduce((s, l) => s + l.etn, 0);
       const amount = rules.depositEnabled ? decideEtnRefill({ htxEtn: htx.ETN, walletEtn, lotEtn, depositMin: rules.depositMin }, cfg.refill) : 0;
       if (amount) {
@@ -1221,7 +1290,7 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
     const [trade, main] = await Promise.all([getBalances("trade"), getBalances("main")]);
     // USDT the refill (refillCex) withdrew from HTX lands in Main too — it's the arbitrage's, not the hedges'.
     main.USDT = Math.max(0, main.USDT - (state.cexRefill?.usdt?.pending?.usd || 0));
-    const walletEtn = Number(ethers.formatEther(await provider.getBalance(wallet.address))) - cfg.gasReserveEtn - 1000;
+    const walletEtn = Number(ethers.formatEther(await provider.getBalance(wallet.address))) - cfg.gasReserveEtn - 1000 - reserveEtnOf(state);
     const room = Math.max(0, Math.min(cfg.hedgeMaxEtnOut + hb.walletEtnNet, walletEtn));
     // KuCoin's ETN is held at its float by the sweep, or by the withdraw alert while the sweep can't run —
     // so the round trip never tops it up past that float: a 100k target against a 50k float sent ETN up
@@ -1309,27 +1378,24 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
    *  - LIVE (cfg.hedgeLive): trades it on a venue whose key is set — the ElectroSwap leg, then the CEX leg
    *    at once (runCexLeg: an IOC limit order capped at break-even, so the pair can't lose money).
    * Returns true when it traded (one action per check). */
-  async function hedgeCheck(state, mids, kMid, canSpendEtn, day) {
-    if (!state.hedge) state.hedge = freshHedgeBook();
-    if (cfg.hedgeLive && !state.hedgeLive) state.hedgeLive = freshLiveHedgeBook();
-    const hb = state.hedgeLive;
-    const lags = lagsPct(mids, kMid);
-    const dear = lags.USDT >= lags.USDC ? "USDT" : "USDC";
-    const cheap = other(dear);
-    const sellSide = lags[dear] >= cfg.hedgeLagPct;
-    const buySide = lags[cheap] <= -cfg.hedgeLagPct;
-    if (!sellSide && !buySide) return false;
-    const midsKey = `${mids.USDT}|${mids.USDC}`;
-    const liveReady = Boolean(cfg.hedgeLive && hb && !hb.pausedReason && !state.hedgeLeg && (state.hedgeTradesByDay?.[day] || 0) < cfg.hedgeMaxTradesPerDay);
-    if (state.hedgeLastKey === midsKey && !liveReady) return false;
-    const books = await allBooks();
-    if (!Object.keys(books).length) return false;
-    // ElectroSwap side quoted once per size, then priced against every venue's book.
-    const esSell = {}, esBuy = {};
-    for (const usd of HEDGE_DEFAULTS.sizesUsd) {
-      if (sellSide) esSell[usd] = await quoteSellEtn(dear, usd / mids[dear]).catch(() => 0);
-      if (buySide) esBuy[usd] = await quoteBuyEtn(cheap, usd).catch(() => 0);
+  /** The most profitable hedge in `list`, per venue at that venue's fee, or null. */
+  function bestHedge(list) {
+    let pick = null;
+    for (const v of Object.keys(VENUES)) {
+      const h = decideHedge(list.filter((c) => c.venue === v), {
+        ...HEDGE_DEFAULTS,
+        lagPct: cfg.hedgeLagPct,
+        kucoinFeePct: VENUES[v].feePct,
+        minProfitPct: cfg.hedgeMinProfitPct,
+        minProfitUsd: cfg.hedgeMinProfitUsd,
+      });
+      if (h && (!pick || h.profitUsd > pick.profitUsd)) pick = h;
     }
+    return pick;
+  }
+
+  /** Fixed-size hedge candidates priced against every venue's book (ElectroSwap quotes in esSell/esBuy). */
+  function fixedHedgeCandidates({ books, mids, lags, dear, cheap, sellSide, buySide, esSell, esBuy }) {
     const candidates = [];
     for (const [venue, book] of Object.entries(books)) {
       for (const usd of HEDGE_DEFAULTS.sizesUsd) {
@@ -1344,23 +1410,138 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
         }
       }
     }
-    const best = (list) => {
-      let pick = null;
-      for (const v of Object.keys(VENUES)) {
-        const h = decideHedge(list.filter((c) => c.venue === v), {
-          ...HEDGE_DEFAULTS,
-          lagPct: cfg.hedgeLagPct,
-          kucoinFeePct: VENUES[v].feePct,
-          minProfitPct: cfg.hedgeMinProfitPct,
-          minProfitUsd: cfg.hedgeMinProfitUsd,
-        });
-        if (h && (!pick || h.profitUsd > pick.profitUsd)) pick = h;
+    return candidates;
+  }
+
+  /**
+   * The live hedge to trade, or null: the fixed sizes plus, per venue, the largest one the balances allow,
+   * kept only if both sides can pay for it. A sell on ElectroSwap is sized to the venue's USDT AND the ETN it
+   * may sell (hedgeSellMaxUsd: the wallet's spendable ETN — all of it on a big gap, less the big-gap
+   * reserve's unused part otherwise — the hedge ETN limit and the total ETN-out limit); a buy to the shared
+   * gap/hedge stablecoin pool and the venue's ETN. `usable` = { venue: balances } for the tradeable venues.
+   */
+  async function pickLiveHedge(state, { mids, lags, dear, cheap, sellSide, buySide, books, usable, candidates, lim }) {
+    const hb = state.hedgeLive;
+    const hedgeRoomEtn = cfg.hedgeMaxEtnOut + hb.walletEtnNet;
+    const extra = await Promise.all(Object.entries(usable).map(async ([v, bal]) => {
+      const out = [];
+      if (!bal) return out;
+      const sellUsd = sellSide
+        ? affordableHedgeUsd(hedgeSellMaxUsd({ exchangeUsdt: bal.USDT, spendableEtn: lim.spendableEtn(lags[dear]), hedgeRoomEtn, totalRoomEtn: lim.totalRoomEtn, priceUsd: mids[dear] }), cfg.hedgeMaxUsd, cfg.hedgeMinUsd)
+        : null;
+      const buyUsd = buySide ? affordableHedgeUsd(sharedStableAvailable(state, cheap), cfg.hedgeMaxUsd, cfg.hedgeMinUsd) : null;
+      const [esUsd, esEtn] = await Promise.all([
+        sellUsd ? quoteSellEtn(dear, sellUsd / mids[dear]).catch(() => 0) : 0,
+        buyUsd ? quoteBuyEtn(cheap, buyUsd).catch(() => 0) : 0,
+      ]);
+      if (sellUsd && esUsd > 0) {
+        const etn = sellUsd / mids[dear];
+        const kc = kucoinFill(books[v].asks, etn, "buy");
+        if (kc) out.push({ venue: v, dir: "sellOnEs", stable: dear, etn, esUsd, kcUsd: kc.usd, lagPct: lags[dear] });
       }
-      return pick;
-    };
+      if (buyUsd && esEtn > 0) {
+        const kc = kucoinFill(books[v].bids, esEtn, "sell");
+        if (kc) out.push({ venue: v, dir: "buyOnEs", stable: cheap, usd: buyUsd, etn: esEtn, kcUsd: kc.usd, lagPct: lags[cheap] });
+      }
+      return out;
+    }));
+    const affordable = [...candidates, ...extra.flat()].filter((c) => {
+      const bal = usable[c.venue];
+      if (!bal) return false;
+      return c.dir === "sellOnEs"
+        ? (c.esUsd || 0) <= cfg.hedgeMaxUsd && lim.canSpendEtn(c.etn, c.lagPct) && lim.canSell(c.etn) && hb.walletEtnNet - c.etn >= -cfg.hedgeMaxEtnOut && bal.USDT >= (c.esUsd || 0) * 1.02
+        : c.usd <= cfg.hedgeMaxUsd && sharedStableAvailable(state, c.stable) >= c.usd && bal.ETN >= c.etn * 1.02;
+    });
+    return bestHedge(affordable);
+  }
+
+  /** Sends a chosen live hedge: the ElectroSwap leg, then the exchange leg at once. */
+  async function sendLiveHedge(state, h, day) {
+    if (h.dir === "buyOnEs" && !allocateSharedStable(state, "hedge", h.stable, h.usd)) return false;
+    state.hedgeTradesByDay = { [day]: (state.hedgeTradesByDay?.[day] || 0) + 1 };
+    const order = h.dir === "sellOnEs"
+      ? { kind: "hedgeSellEs", side: "sellEtn", stable: h.stable, amountIn: h.etn, expectedOut: h.esUsd, lagPct: h.lagPct, venue: h.venue }
+      : { kind: "hedgeBuyEs", side: "buyEtn", stable: h.stable, amountIn: h.usd, expectedOut: h.etn, lagPct: h.lagPct, venue: h.venue };
+    const first = await execute(state, order);
+    if (first === "filled" && state.hedgeLeg) await completeHedgeLeg(state);
+    await saveWithRetry(state);
+    return first !== "blocked";
+  }
+
+  // ---- fresh exchange reads for the fast path (books and balances, kept warm by the fast watcher) ----
+  const readCache = { books: null, booksAt: 0, balances: new Map() };
+  const BALANCES_MAX_AGE_MS = 3000;
+  const booksFresh = (books) => Object.keys(books || {}).length > 0 && Object.values(books).every((b) => nowMs() - (b.ts || 0) <= ARB_DEFAULTS.maxBookAgeMs);
+  async function freshBooks() {
+    if (booksFresh(readCache.books)) return readCache.books;
+    const books = await allBooks();
+    readCache.books = books;
+    readCache.booksAt = nowMs();
+    return books;
+  }
+  // Bumped whenever exchange money may have moved: a read that STARTED before that is never cached.
+  let balancesGen = 0;
+  async function freshBalances(v) {
+    const hit = readCache.balances.get(v);
+    if (hit && hit.gen === balancesGen && nowMs() - hit.at <= BALANCES_MAX_AGE_MS) return hit.value;
+    const gen = balancesGen;
+    const at = nowMs();
+    const value = await VENUES[v].balances().catch(() => null);
+    if (value && gen === balancesGen) readCache.balances.set(v, { at, value, gen });
+    return value;
+  }
+  /** Anything that moves exchange money makes the cached balances wrong (every check and fast sale ends with this). */
+  const forgetBalances = () => {
+    readCache.balances.clear();
+    balancesGen++;
+  };
+  /** Reads the configured venues' books and balances into the cache (the fast watcher calls this while a
+   * pool is near a hedge's lag, so a big gap finds them ready). Never throws. */
+  let warming = null;
+  function warmHedgeReads() {
+    if (!cfg.hedgeLive || warming) return warming;
+    warming = Promise.all([freshBooks(), ...Object.keys(VENUES).filter((v) => VENUES[v].configured()).map((v) => freshBalances(v))])
+      .catch(() => null)
+      .finally(() => {
+        warming = null;
+      });
+    return warming;
+  }
+
+  /** Hedged trades (see etnHedgeStrategy.js), across every CEX in cexVenues.js. When a pool is far enough
+   * from KuCoin's price, prices selling ETN on ElectroSwap and buying it back on a CEX (or the reverse) —
+   * real ElectroSwap quotes, each venue's live book, after its fee — and takes the best venue.
+   *  - PAPER (always, public data): records the best hedge it could have made, once per pool state.
+   *  - LIVE (cfg.hedgeLive): trades it on a venue whose key is set — the ElectroSwap leg, then the CEX leg
+   *    at once (runCexLeg: an IOC limit order capped at break-even, so the pair can't lose money).
+   * `lim` is this check's spendLimits. Returns true when it traded (one action per check). */
+  async function hedgeCheck(state, mids, kMid, lim, day) {
+    if (!state.hedge) state.hedge = freshHedgeBook();
+    if (cfg.hedgeLive && !state.hedgeLive) state.hedgeLive = freshLiveHedgeBook();
+    const hb = state.hedgeLive;
+    const lags = lagsPct(mids, kMid);
+    const dear = lags.USDT >= lags.USDC ? "USDT" : "USDC";
+    const cheap = other(dear);
+    const sellSide = lags[dear] >= cfg.hedgeLagPct;
+    const buySide = lags[cheap] <= -cfg.hedgeLagPct;
+    if (!sellSide && !buySide) return false;
+    const midsKey = `${mids.USDT}|${mids.USDC}`;
+    const liveReady = Boolean(cfg.hedgeLive && hb && !hb.pausedReason && !state.hedgeLeg && (state.hedgeTradesByDay?.[day] || 0) < cfg.hedgeMaxTradesPerDay);
+    if (state.hedgeLastKey === midsKey && !liveReady) return false;
+    const books = await allBooks();
+    if (!Object.keys(books).length) return false;
+    readCache.books = books;
+    readCache.booksAt = nowMs();
+    // ElectroSwap side quoted once per size, then priced against every venue's book.
+    const esSell = {}, esBuy = {};
+    for (const usd of HEDGE_DEFAULTS.sizesUsd) {
+      if (sellSide) esSell[usd] = await quoteSellEtn(dear, usd / mids[dear]).catch(() => 0);
+      if (buySide) esBuy[usd] = await quoteBuyEtn(cheap, usd).catch(() => 0);
+    }
+    const candidates = fixedHedgeCandidates({ books, mids, lags, dear, cheap, sellSide, buySide, esSell, esBuy });
 
     // Paper record — every opportunity on any venue, sized without balance limits, once per pool state.
-    const paper = best(candidates);
+    const paper = bestHedge(candidates);
     if (paper && state.hedgeLastKey !== midsKey) {
       state.hedgeLastKey = midsKey;
       applyHedge(state.hedge, paper, { kucoinPrice: kMid, at: new Date().toISOString() });
@@ -1372,7 +1553,7 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
     }
     if (!liveReady) return false;
 
-    // Live: only venues with a key whose market is open, within the size cap and what both sides hold.
+    // Live: only venues with a key whose market is open and whose book is fresh.
     const usable = {};
     for (const v of Object.keys(books)) {
       if (!VENUES[v].configured()) continue;
@@ -1380,44 +1561,41 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
       if (!st?.trading || nowMs() - books[v].ts > ARB_DEFAULTS.maxBookAgeMs) continue;
       usable[v] = await VENUES[v].balances().catch(() => null);
     }
-    // Plus, per venue, the largest hedge the balances allow (the fixed sizes are often just out of reach):
-    // a sell on ElectroSwap is limited by the venue's USDT (it buys the ETN back there), a buy by the
-    // shared gap/hedge stablecoin pool.
-    const extra = [];
-    for (const [v, bal] of Object.entries(usable)) {
-      if (!bal) continue;
-      const sellUsd = sellSide ? affordableHedgeUsd(bal.USDT / 1.02 - 0.01, cfg.hedgeMaxUsd, cfg.hedgeMinUsd) : null;
-      if (sellUsd) {
-        const etn = sellUsd / mids[dear];
-        const esUsd = await quoteSellEtn(dear, etn).catch(() => 0);
-        const kc = kucoinFill(books[v].asks, etn, "buy");
-        if (esUsd > 0 && kc) extra.push({ venue: v, dir: "sellOnEs", stable: dear, etn, esUsd, kcUsd: kc.usd, lagPct: lags[dear] });
-      }
-      const buyUsd = buySide ? affordableHedgeUsd(sharedStableAvailable(state, cheap), cfg.hedgeMaxUsd, cfg.hedgeMinUsd) : null;
-      if (buyUsd) {
-        const etn = await quoteBuyEtn(cheap, buyUsd).catch(() => 0);
-        const kc = etn > 0 ? kucoinFill(books[v].bids, etn, "sell") : null;
-        if (kc) extra.push({ venue: v, dir: "buyOnEs", stable: cheap, usd: buyUsd, etn, kcUsd: kc.usd, lagPct: lags[cheap] });
-      }
-    }
-    const affordable = [...candidates, ...extra].filter((c) => {
-      const bal = usable[c.venue];
-      if (!bal) return false;
-      return c.dir === "sellOnEs"
-        ? (c.esUsd || 0) <= cfg.hedgeMaxUsd && canSpendEtn(c.etn) && hb.walletEtnNet - c.etn >= -cfg.hedgeMaxEtnOut && bal.USDT >= (c.esUsd || 0) * 1.02
-        : c.usd <= cfg.hedgeMaxUsd && sharedStableAvailable(state, c.stable) >= c.usd && bal.ETN >= c.etn * 1.02;
-    });
-    const h = best(affordable);
+    const h = await pickLiveHedge(state, { mids, lags, dear, cheap, sellSide, buySide, books, usable, candidates, lim });
     if (!h) return false;
-    if (h.dir === "buyOnEs" && !allocateSharedStable(state, "hedge", h.stable, h.usd)) return false;
-    state.hedgeTradesByDay = { [day]: (state.hedgeTradesByDay?.[day] || 0) + 1 };
-    const order = h.dir === "sellOnEs"
-      ? { kind: "hedgeSellEs", side: "sellEtn", stable: h.stable, amountIn: h.etn, expectedOut: h.esUsd, lagPct: h.lagPct, venue: h.venue }
-      : { kind: "hedgeBuyEs", side: "buyEtn", stable: h.stable, amountIn: h.usd, expectedOut: h.etn, lagPct: h.lagPct, venue: h.venue };
-    const first = await execute(state, order);
-    if (first === "filled" && state.hedgeLeg) await completeHedgeLeg(state);
-    await saveWithRetry(state);
-    return true;
+    forgetBalances();
+    return sendLiveHedge(state, h, day);
+  }
+
+  /**
+   * Fast path, hedge first: the best live SELL-side hedge for this big gap, from fresh reads done in
+   * parallel (cached books and balances when they're fresh). Only reads and quotes — sends nothing.
+   * Returns the hedge to send, or null (hedging off or paused, a hedge already open, the day's cap, no
+   * usable venue, or nothing profitable the balances allow).
+   */
+  async function prepareFastHedge(state, mids, lags, lim, day) {
+    const hb = state.hedgeLive;
+    if (!cfg.hedgeLive || !hb || hb.pausedReason || state.hedgeLeg || (state.hedgeTradesByDay?.[day] || 0) >= cfg.hedgeMaxTradesPerDay) return null;
+    const dear = lags.USDT >= lags.USDC ? "USDT" : "USDC";
+    if (!(lags[dear] >= cfg.hedgeLagPct)) return null;
+    const venues = Object.keys(VENUES).filter((v) => VENUES[v].configured());
+    const esSell = {};
+    const [books, statuses, balances] = await Promise.all([
+      freshBooks(),
+      Promise.all(venues.map((v) => VENUES[v].status().catch(() => null))),
+      Promise.all(venues.map((v) => freshBalances(v))),
+      Promise.all(HEDGE_DEFAULTS.sizesUsd.map(async (usd) => {
+        esSell[usd] = await quoteSellEtn(dear, usd / mids[dear]).catch(() => 0);
+      })),
+    ]);
+    const usable = {};
+    venues.forEach((v, i) => {
+      if (statuses[i]?.trading && books[v] && nowMs() - books[v].ts <= ARB_DEFAULTS.maxBookAgeMs && balances[i]) usable[v] = balances[i];
+    });
+    if (!Object.keys(usable).length) return null;
+    const tradeable = Object.fromEntries(Object.keys(usable).map((v) => [v, books[v]]));
+    const candidates = fixedHedgeCandidates({ books: tradeable, mids, lags, dear, cheap: other(dear), sellSide: true, buySide: false, esSell, esBuy: {} });
+    return pickLiveHedge(state, { mids, lags, dear, cheap: other(dear), sellSide: true, buySide: false, books: tradeable, usable, candidates, lim });
   }
 
   /** The CEX leg of a live hedge (after its ElectroSwap leg, or retried on the next check). */
@@ -1429,7 +1607,9 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
         ? { venue: leg.venue || "kucoin", side: "buy", budgetUsd: leg.esUsd, breakEvenEtn: leg.esEtn, gotEtn: 0, spentUsd: 0, attempts: 0, clientOid: leg.clientOid }
         : { venue: leg.venue || "kucoin", side: "sell", targetUsd: leg.esUsd, availableEtn: leg.esEtn, soldEtn: 0, gotUsd: 0, attempts: 0, clientOid: leg.clientOid };
     }
-    const r = await runCexLeg(leg.cex, (msg) => notify(`⚠️ Hedge ${VENUES[leg.cex.venue].name} leg: ${msg}`));
+    // "Nothing filled within break-even" is logged only: a leg waiting on the market is reported by
+    // alertStuckHedgeLeg (after ETN_BOT_HEDGE_STUCK_ALERT_MIN, then hourly), not on every retry.
+    const r = await runCexLeg(leg.cex, (msg, kind) => (kind === "nofill" ? console.log(`🤖 ETN bot: hedge ${VENUES[leg.cex.venue].name} leg — ${msg}`) : notify(`⚠️ Hedge ${VENUES[leg.cex.venue].name} leg: ${msg}`)));
     if (r === "done") {
       const c = leg.cex;
       const kcEtn = c.side === "buy" ? c.gotEtn : c.soldEtn;
@@ -1455,6 +1635,23 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
         notify(`⏸️ Live hedging paused: ${hb.pausedReason}. The unfinished leg stays in the bot's state (hedgeLeg); a restart retries it.`);
       }
     }
+  }
+
+  /** An unfinished hedge leg: other strategies carry on around it (its dollars and the venue's USDT or ETN
+   * are held for it), it's retried every check at break-even or better, and never closed at a loss by the
+   * bot. This tells the owner once it's been open cfg.hedgeStuckAlertMs, then at most hourly. */
+  function alertStuckHedgeLeg(state) {
+    const leg = state.hedgeLeg;
+    if (!leg || !stuckLegAlertDue(leg, Date.now(), { alertAfterMs: cfg.hedgeStuckAlertMs, alertEveryMs: 3600000 })) return false;
+    leg.stuckAlertAt = new Date().toISOString();
+    const c = leg.cex;
+    const name = VENUES[c?.venue || leg.venue || "kucoin"].name;
+    const mins = Math.round((Date.now() - Date.parse(leg.at)) / 60000);
+    const what = leg.dir === "sellOnEs"
+      ? `sold ${fmtEtn(leg.esEtn)} ETN on ElectroSwap for ${fmtUsd(leg.esUsd)} ${leg.stable}; still to buy back on ${name}: ${fmtEtn(Math.max(0, c ? c.breakEvenEtn : leg.esEtn))} ETN with up to ${fmtUsd(c ? c.budgetUsd : leg.esUsd)} USDT`
+      : `bought ${fmtEtn(leg.esEtn)} ETN on ElectroSwap for ${fmtUsd(leg.esUsd)} ${leg.stable}; still to sell on ${name} for ${fmtUsd(Math.max(0, c ? c.targetUsd : leg.esUsd))}`;
+    notify(`⏳ Hedge leg open ${mins} min: ${what}. Retrying every check at break-even or better only — it is never closed at a loss automatically. Other strategies carry on; its dollars and the exchange funds it needs are held for it, and no new hedge opens until it's done.`);
+    return true;
   }
 
   /**
@@ -1496,7 +1693,7 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
         c.availableEtn -= n.etn;
         if (c.targetUsd <= 0.01 || c.availableEtn < (await v.rules()).minSize) return "done";
       }
-      if (n.etn <= 0) warn?.(`nothing filled within break-even (attempt ${c.attempts}); retrying next check`);
+      if (n.etn <= 0) warn?.(`nothing filled within break-even (attempt ${c.attempts}); retrying next check`, "nofill");
       return "pending";
     } catch (err) {
       warn?.(err.message);
@@ -1531,7 +1728,8 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
     if (!cfg.arbLive || state.arbLeg || !VENUES[plan.buyVenue].configured() || !VENUES[plan.sellVenue].configured()) return false;
 
     const balances = {};
-    for (const v of [plan.buyVenue, plan.sellVenue]) balances[v] = await VENUES[v].balances();
+    // An unfinished hedge leg's exchange funds are held for it (reserveForHedgeLeg).
+    for (const v of [plan.buyVenue, plan.sellVenue]) balances[v] = reserveForHedgeLeg(await VENUES[v].balances(), v, state.hedgeLeg);
     const fails = arbChecks({ plan, books, nowMs: nowMs(), status, balances, book: ab, paused: ab.paused }, cfg.arb);
     if (fails.length) {
       if (ab.lastBlockedKey !== key) {
@@ -1729,11 +1927,18 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
           state.cexArb.failures = 0;
         }
       }
-      // A live hedge whose KuCoin leg hasn't run yet: finish it first (unless hedging is paused over it).
+      logLimitsOnce(state);
+      // A live hedge whose exchange leg hasn't finished: try it again (break-even or better only). Finishing
+      // it is this check's one action; while it's still open, the strategies that don't need it carry on —
+      // no new hedge, and its dollars / exchange funds stay held (sharedStableAvailable, reserveForHedgeLeg).
       if (state.hedgeLeg && cfg.hedgeLive && !state.hedgeLive?.pausedReason) {
         await completeHedgeLeg(state);
+        if (!state.hedgeLeg) {
+          await saveWithRetry(state);
+          return;
+        }
+        alertStuckHedgeLeg(state);
         await saveWithRetry(state);
-        return;
       }
       // Excess ETN off the exchanges, at most every cexSweepEveryMs.
       if (cfg.cexSweep && Date.now() - lastSweepAt >= cfg.cexSweepEveryMs) {
@@ -1828,9 +2033,11 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
         const bal = Number(ethers.formatEther(await provider.getBalance(wallet.address)));
         quotes.walletEtn = bal - cfg.gasReserveEtn;
       }
-      const decision = decide(state, quotes, cfg);
-      const inventory = botEtnInventory(state);
-      const canSpendEtn = (etn) => inventory >= etn && (quotes.walletEtn == null || quotes.walletEtn >= etn);
+      const lim = spendLimits(state, quotes.walletEtn ?? null);
+      // Ladder sales are small trades: they leave the big-gap reserve's unused part in the wallet.
+      const decision = decide(state, quotes.walletEtn == null ? quotes : { ...quotes, walletEtn: quotes.walletEtn - lim.reserveEtn }, cfg);
+      const inventory = lim.inventory;
+      const canSpendEtn = lim.canSpendEtn;
       const floorBlocks = cfg.profitFloorEtn > 0 ? await checkProfitFloor(state, quotes.buyback) : { buys: false, sells: false };
 
       const day = new Date().toISOString().slice(0, 10);
@@ -1855,7 +2062,7 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
         const kMid = await kucoinPrice();
         tickK = kMid;
         if ((cfg.hedgePaper || cfg.hedgeLive) && kMid) {
-          const hedged = await hedgeCheck(state, mids, kMid, canSpendEtn, day).catch((err) => {
+          const hedged = await hedgeCheck(state, mids, kMid, lim, day).catch((err) => {
             console.warn("⚠️  ETN bot: hedge check failed:", err.shortMessage || err.message);
             return false;
           });
@@ -1893,9 +2100,11 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
             await saveWithRetry(state);
             return;
           }
-          const sell = cfg.cuSellEnabled && !floorBlocks.sells
-            ? decideCatchupSell(cu, lags, mids, catchupSellCfg(cfg), Date.now(), canSpendEtn)
+          const sellPlan = cfg.cuSellEnabled && !floorBlocks.sells
+            ? planCatchupSell(cu, lags, mids, catchupSellCfg(cfg), Date.now(), { walletEtn: quotes.walletEtn, inventory, totalRoomEtn: lim.totalRoomEtn })
             : null;
+          noteBigGap(sellPlan, "catch-up sell");
+          const sell = sellPlan?.sell;
           if (sell) {
             state.cuTradesByDay[day]++;
             await execute(state, { kind: "cuSellFirst", side: "sellEtn", stable: sell.stable, amountIn: sell.etn, expectedOut: await quoteSellEtn(sell.stable, sell.etn), lagPct: sell.lagPct });
@@ -1940,7 +2149,7 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
           // wait for either pool's price to actually change (someone else trading) before the next one.
           const midsKey = `${mids.USDT}|${mids.USDC}`;
           const paperStale = cfg.mode === "paper" && state.gapPaperMids === midsKey;
-          const d = paperStale ? null : decideGap(spendableGap, candidates.filter((c) => canSpendEtn(c.etnIn)), { minGainPct: cfg.gapMinGainPct });
+          const d = paperStale ? null : decideGap(spendableGap, candidates.filter((c) => canSpendEtn(c.etnIn) && lim.canSell(c.etnIn)), { minGainPct: cfg.gapMinGainPct });
           if (d) {
             if (cfg.mode === "paper") state.gapPaperMids = midsKey;
             if (allocateSharedStable(state, "gap", d.cheap, d.stableOut)) {
@@ -1983,7 +2192,7 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
           const { quotes: triQuotes, best, sqrtKey } = await triangleQuotes();
           // Paper fills don't move the pools — same guard as the gap trade's: wait for a pool to change.
           const paperStale = cfg.mode === "paper" && state.triPaperKey === sqrtKey;
-          const t = paperStale ? null : decideTriangle(triQuotes, { minGainEtn: cfg.triMinGainEtn }, canSpendEtn);
+          const t = paperStale ? null : decideTriangle(triQuotes, { minGainEtn: cfg.triMinGainEtn }, lim.canSpendAny);
           if (t) {
             if (cfg.mode === "paper") state.triPaperKey = sqrtKey;
             state.triTradesByDay[day]++;
@@ -1998,20 +2207,22 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
       }
 
       // 5. A lot sale.
-      if (decision.action === "sell" && !lotCapHit && !floorBlocks.sells) {
+      const overTotal = decision.action === "sell" && !lim.canSell(decision.etnAmount);
+      if (decision.action === "sell" && !lotCapHit && !floorBlocks.sells && !overTotal) {
         state.tradesByDay[day]++;
         await execute(state, { kind: "sell", side: "sellEtn", stable: decision.stable, amountIn: decision.etnAmount, expectedOut: decision.expectedStable, lotId: state.nextLotId++ });
         await saveWithRetry(state);
         return;
       }
 
-      const reason = decision.action === "hold" ? decision.reason : floorBlocks.sells ? `profit floor: ${signedEtn(state.profitFloor.profitEtn)} ETN is under ${fmtEtn(cfg.profitFloorEtn)}, no new sell lots` : `daily trade cap (${cfg.maxTradesPerDay}) reached`;
+      const reason = decision.action === "hold" ? decision.reason : overTotal ? `total ETN-out limit: ${fmtEtn(cfg.maxTotalEtnOut - lim.totalRoomEtn)} of ${fmtEtn(cfg.maxTotalEtnOut)} ETN out, no new sell lots` : floorBlocks.sells ? `profit floor: ${signedEtn(state.profitFloor.profitEtn)} ETN is under ${fmtEtn(cfg.profitFloorEtn)}, no new sell lots` : `daily trade cap (${cfg.maxTradesPerDay}) reached`;
       if (state.samples % 30 === 1) console.log(`🤖 ETN bot: hold — ${reason} (mid ${mid.toPrecision(4)}, EMA ${state.ema.toPrecision(4)}, inventory ${fmtEtn(inventory)} ETN)${cuNote}${gapNote}${triNote}${cfg.fastMs > 0 ? ` · ${fastWakes} early check(s) since start` : ""}`);
       await saveWithRetry(state);
     } catch (err) {
       console.error("⚠️  ETN bot tick failed:", err.shortMessage || err.message);
     } finally {
       if (tickMids) lastTick = { mids: tickMids, kMid: tickK ?? lastTick?.kMid ?? null, acted: actedThisTick, at: Date.now() };
+      forgetBalances();
       running = false;
       pauseOnFailures();
     }
@@ -2031,11 +2242,15 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
   }
 
   /**
-   * The fast path (startFastWatcher, cfg.fastSellLagPct): a pool already well above KuCoin opens the
-   * catch-up sell at once, from the watcher's own prices, instead of waking a full check (which reads
-   * the exchanges, both books and every lot first). Same rules as the full check's sell — the sizing,
-   * waits, cap, profit floor, daily cap, what the bot can spend — and never alongside a running check or
-   * an unfinished trade. Returns true if it sold.
+   * The fast path (startFastWatcher, cfg.fastSellLagPct): a pool already well above KuCoin is acted on at
+   * once, from the watcher's own prices, instead of waking a full check. Same rules as the full check's
+   * sell — the sizing (shrunk to what the bot can spend), waits, cap and big-gap reserve, the total ETN-out
+   * limit, profit floor, daily cap — and never alongside a running check or an unfinished swap, gap or
+   * arbitrage leg. An unfinished HEDGE leg doesn't stop it (it only rules out a second hedge).
+   *
+   * Hedge first: if live hedging can take this gap (fresh books and balances, read in parallel), it's sent
+   * instead of the plain sale — but only if that's known within cfg.fastHedgeTimeoutMs; otherwise the plain
+   * sale goes at once. Exactly one of the two, never both. Returns true if it traded.
    */
   async function fastSell(mids, kMid) {
     if (running || pausedReason || stopped || !cfg.cuEnabled || !cfg.cuSellEnabled || !kMid || !(cfg.fastSellLagPct > 0)) return false;
@@ -2045,19 +2260,35 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
       if (store.claimLease && !(await store.claimLease(owner)).ok) return false;
       const state = await store.get(cfg.mode);
       notificationState = state;
-      if (!state?.cu || state.pending || state.hedgeLeg || state.arbLeg || state.gapLeg) return false;
+      if (!state?.cu || state.pending || state.arbLeg || state.gapLeg) return false;
       if (cfg.profitFloorEtn > 0 && (state.profitFloor?.blockSells ?? Boolean(state.profitFloor?.below))) return false;
       const day = new Date().toISOString().slice(0, 10);
       if ((state.cuTradesByDay?.[day] || 0) >= cfg.cuMaxTradesPerDay) return false;
       const lags = lagsPct(mids, kMid);
       if (Math.max(...Object.values(lags)) < cfg.fastSellLagPct) return false;
-      const inventory = botEtnInventory(state);
       const walletEtn = wallet ? Number(ethers.formatEther(await provider.getBalance(wallet.address))) - cfg.gasReserveEtn : null;
-      const canSpendEtn = (etn) => inventory >= etn && (walletEtn == null || walletEtn >= etn);
-      const sell = decideCatchupSell(state.cu, lags, mids, catchupSellCfg(cfg), Date.now(), canSpendEtn);
+      const lim = spendLimits(state, walletEtn);
+      const plan = planCatchupSell(state.cu, lags, mids, catchupSellCfg(cfg), Date.now(), { walletEtn, inventory: lim.inventory, totalRoomEtn: lim.totalRoomEtn });
+
+      // 1. A live hedge, if it's ready in time (reads only — nothing is sent until the choice is made).
+      const hedgeable = cfg.hedgeLive && state.hedgeLive && !state.hedgeLive.pausedReason && !state.hedgeLeg;
+      const choice = hedgeable
+        ? await chooseFastAction({ prepare: () => prepareFastHedge(state, mids, lags, lim, day), timeoutMs: cfg.fastHedgeTimeoutMs })
+        : { action: "sale", reason: "live hedging not available" };
+      if (choice.action === "hedge") {
+        const h = choice.plan;
+        notify(`⚡ Fast path: ElectroSwap ${h.lagPct.toFixed(1)}% above KuCoin (${h.stable}) — hedged instead: sell ${fmtEtn(h.etn)} ETN here, buy it back on ${VENUES[h.venue].name}`, { telegram: cfg.mode === "live" });
+        forgetBalances();
+        return await sendLiveHedge(state, h, day);
+      }
+
+      // 2. Otherwise the plain fast sale, at once.
+      noteBigGap(plan, "fast path");
+      const sell = plan.sell;
       if (!sell) return false;
+      if (hedgeable) console.log(`🤖 ETN bot (fast path): ${choice.reason} — selling unhedged`);
       state.cuTradesByDay = { [day]: (state.cuTradesByDay?.[day] || 0) + 1 };
-      notify(`⚡ Fast path: ElectroSwap ${sell.lagPct.toFixed(1)}% above KuCoin (${sell.stable}) — catch-up sell of ${fmtEtn(sell.etn)} ETN`, { telegram: cfg.mode === "live" });
+      notify(`⚡ Fast path: ElectroSwap ${sell.lagPct.toFixed(1)}% above KuCoin (${sell.stable}) — catch-up sell of ${fmtEtn(sell.etn)} ETN${sell.limitedBy ? ` (of a ${fmtEtn(sell.wantEtn)} clip; capped by ${sell.limitedBy})` : ""}`, { telegram: cfg.mode === "live" });
       await execute(state, { kind: "cuSellFirst", side: "sellEtn", stable: sell.stable, amountIn: sell.etn, expectedOut: await quoteSellEtn(sell.stable, sell.etn), lagPct: sell.lagPct });
       await saveWithRetry(state);
       return true;
@@ -2065,6 +2296,7 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
       console.error("⚠️  ETN bot fast sell failed:", err.shortMessage || err.message);
       return false;
     } finally {
+      forgetBalances();
       running = false;
       pauseOnFailures();
     }
@@ -2084,6 +2316,7 @@ export function createEtnAccumulatorBot({ provider, wallet, cfg, store = DEFAULT
     fastSell,
     stop,
     kucoinPrice,
+    warmHedgeReads,
     lastTick: () => lastTick,
     isRunning: () => running,
     isStopped: () => stopped,
@@ -2113,6 +2346,9 @@ export function startFastWatcher(bot, provider, cfg) {
         kMid = await bot.kucoinPrice();
         kAt = Date.now();
       }
+      // Near a hedge's lag: keep the exchanges' books and balances warm, so a big gap's hedge-first check
+      // (bot.fastSell) finds them fresh instead of waiting on them. Background reads only.
+      if (cfg.hedgeLive && cfg.cuSellEnabled && cfg.fastSellLagPct > 0 && kMid && Math.max(...Object.values(lagsPct(mids, kMid))) >= cfg.hedgeLagPct) bot.warmHedgeReads();
       // Fast path: a pool well above KuCoin sells at once (bot.fastSell), on a fresh KuCoin price.
       if (cfg.cuSellEnabled && cfg.fastSellLagPct > 0 && kMid && Math.max(...Object.values(lagsPct(mids, kMid))) >= cfg.fastSellLagPct) {
         const fresh = await bot.kucoinPrice();
@@ -2169,7 +2405,8 @@ export async function startEtnAccumulatorBot() {
     (cfg.arbLive ? `; CEX ARB LIVE (KuCoin <-> HTX, min ${cfg.arb.minEdgePct}% / ${fmtUsd(cfg.arb.minProfitUsd)} after fees, up to $${Math.max(...cfg.arb.sizesUsd)})` : cfg.arbPaper ? "; CEX arb paper-only" : "") +
     (cfg.profitFloorEtn > 0 ? `; profit floor ${fmtEtn(cfg.profitFloorEtn)} ETN` : "") +
     (cfg.cexRefill ? `; refills ON (HTX ETN < ${fmtEtn(cfg.refill.htxEtnLow)} -> ${fmtEtn(cfg.refill.htxEtnTarget)}, KuCoin USDT < $${cfg.refill.kucoinUsdtLow} -> $${cfg.refill.kucoinUsdtTarget})` : "") +
-    (cfg.cuEnabled ? `; KuCoin catch-up ON (pot ${fmtUsd(cfg.cuPotUsd)}, lag ${cfg.cuLagPct}%, $${cfg.cuClipUsd} clips, min gain ${cfg.cuMinGainPct}%, sell side ${cfg.cuSellEnabled ? `ON up to ${fmtEtn(cfg.cuMaxSellEtn)} ETN${cfg.cuStaleDays > 0 ? `, stale lots close after ${cfg.cuStaleDays}d if <= ${fmtEtn(cfg.cuStaleMaxLossEtn)} ETN` : ""}${cfg.cuSellTiers ? `, clips ${cfg.cuSellTiers.map((t) => `$${t.usd} at ${t.lag}%`).join(" / ")}` : ""}${cfg.cuSellReentry ? `, waits ${cfg.cuSellReentry.map((t) => `${t.min}m at ${t.lag}%`).join(" / ")}` : ""}${cfg.fastSellLagPct > 0 ? `, fast path at ${cfg.fastSellLagPct}%+` : ""}` : "off"})` : "; KuCoin catch-up off");
+    (cfg.cuEnabled ? `; KuCoin catch-up ON (pot ${fmtUsd(cfg.cuPotUsd)}, lag ${cfg.cuLagPct}%, $${cfg.cuClipUsd} clips, min gain ${cfg.cuMinGainPct}%, sell side ${cfg.cuSellEnabled ? `ON up to ${fmtEtn(cfg.cuMaxSellEtn)} ETN${cfg.cuStaleDays > 0 ? `, stale lots close after ${cfg.cuStaleDays}d if <= ${fmtEtn(cfg.cuStaleMaxLossEtn)} ETN` : ""}${cfg.cuSellTiers ? `, clips ${cfg.cuSellTiers.map((t) => `$${t.usd} at ${t.lag}%`).join(" / ")}` : ""}${cfg.cuSellReentry ? `, waits ${cfg.cuSellReentry.map((t) => `${t.min}m at ${t.lag}%`).join(" / ")}` : ""}${cfg.fastSellLagPct > 0 ? `, fast path at ${cfg.fastSellLagPct}%+${cfg.hedgeLive ? ` (hedge first if ready within ${cfg.fastHedgeTimeoutMs} ms)` : ""}` : ""}${cfg.cuBigGapReserveEtn > 0 ? `, ${fmtEtn(Math.min(cfg.cuBigGapReserveEtn, cfg.cuMaxSellEtn))} ETN of the cap reserved for ${cfg.cuBigGapPct}%+ premiums` : ""}` : "off"})` : "; KuCoin catch-up off") +
+    (cfg.maxTotalEtnOut > 0 ? `; total ETN-out limit ${fmtEtn(cfg.maxTotalEtnOut)} ETN` : "");
   console.log(`🤖 ETN accumulator bot started — ${cfg.mode.toUpperCase()}, wallet ${wallet?.address ?? "(none, paper)"}, budget ${fmtEtn(cfg.budgetEtn)} ETN, clip ${fmtEtn(cfg.clipEtn)}, band +${cfg.sellBandPct}%, min gain ${cfg.minGainPct}%${gapText}, every ${cfg.intervalMs / 1000}s`);
   const bot = createEtnAccumulatorBot({ provider, wallet, cfg });
   bot.tick();
